@@ -143,11 +143,23 @@ def _compute_ewma_norm(
     annual_vol = daily_returns.ewm(span=32, adjust=False).std() * np.sqrt(TRADING_DAYS)
     ten_year_vol = annual_vol.rolling(TRADING_DAYS * 10, min_periods=1).mean()
     weighted_vol = 0.3 * ten_year_vol + 0.7 * annual_vol
-    daily_price_risk = (weighted_vol / np.sqrt(TRADING_DAYS)) * px
+    # Price-terms volatility uses the held contract's price, not the back-adjusted level (Carver,
+    # AFTS strategy 17: sigma_p in price terms = % vol x current price)
+    held = current_price_of(df)
+    held_price = px if held is None else held.fillna(px)
+    daily_price_risk = (weighted_vol / np.sqrt(TRADING_DAYS)) * held_price
     daily_price_risk = daily_price_risk.replace(0.0, np.nan)
 
     normalised_returns = 100.0 * (px.diff() / daily_price_risk)
     normalised_price = normalised_returns.fillna(0.0).cumsum()
+
+    # sigma_N: daily standard deviation of the NORMALISED price's changes (AFTS strategy 17 trading
+    # plan: raw forecast = (EWMA(N) - EWMA(4N)) / sigma_N). By construction it's ~100. Same estimator
+    # as the regular EWMA rule's normaliser (strategies/ewma.py: sqrt of 36-day EWMA of squared changes).
+    # Note Carver's sample code divides by the instrument's own price volatility instead, which caps
+    # most forecasts at +/-20; the book's formula is used here.
+    sigma_n = np.sqrt((normalised_price.diff() ** 2).ewm(alpha=2.0 / (36 + 1), adjust=False).mean())
+    sigma_n = sigma_n.replace(0.0, np.nan)
 
     passed_forecasts = []
     cost_rows = []
@@ -157,7 +169,7 @@ def _compute_ewma_norm(
             normalised_price.ewm(span=fast_span, adjust=False).mean()
             - normalised_price.ewm(span=slow_span, adjust=False).mean()
         )
-        forecast = (ewmac * scalar).clip(-FORECAST_CAP, FORECAST_CAP)
+        forecast = (ewmac / sigma_n * scalar).clip(-FORECAST_CAP, FORECAST_CAP)
         turnover = _calculate_forecast_turnover(df, forecast, exchange_rate, point_value, quote_convention)
         max_payable = 0.13 / turnover if pd.notna(turnover) and turnover > 0 else np.nan
         cost_pass = (
