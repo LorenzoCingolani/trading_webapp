@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from steps.returns import pct_returns, pct_returns_of
+from steps.returns import pct_returns, pct_returns_of, weekly_returns
 
 
 def test_matches_pct_change_without_held_price():
@@ -27,6 +27,21 @@ def test_simple_roll_example():
     })
     r = pct_returns_of(df).to_numpy()
     np.testing.assert_allclose(r[1:], [1 / 100, 1 / 101, 1 / 105, -2 / 106])
+
+
+def test_weekly_returns_compound_and_skip_holidays():
+    # Mon-Fri week: +1%, holiday (NaN), -2%, +1%, 0% -> compounded; next week only Monday +3%
+    days = pd.bdate_range('2025-01-06', periods=6)
+    daily = pd.DataFrame({'A': [0.01, np.nan, -0.02, 0.01, 0.0, 0.03]}, index=days)
+    w = weekly_returns(daily)
+    assert list(w.index.day_name()) == ['Friday', 'Friday']
+    np.testing.assert_allclose(w['A'], [1.01 * 0.98 * 1.01 - 1, 0.03])
+
+
+def test_weekly_returns_empty_week_is_nan():
+    days = pd.bdate_range('2025-01-06', periods=10)
+    daily = pd.DataFrame({'A': [np.nan] * 5 + [0.01] * 5}, index=days)
+    assert np.isnan(weekly_returns(daily)['A'].iloc[0])
 
 
 def test_negative_adjusted_price_keeps_sign():

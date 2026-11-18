@@ -97,6 +97,12 @@ def run():
     )
     run_ewma = st.checkbox("EWMA", value=get_setting('run_ewma', True), key="run_strategy_ewma")
     run_carry = st.checkbox("Carry", value=get_setting('run_carry', False), key="run_strategy_carry")
+    if run_carry:
+        from steps.p1_analysis import instruments_without_carry
+        no_carry = sorted(instruments_without_carry())
+        if no_carry:
+            st.caption("Carry switched off (USE_CARRY = N in DATA/instrument_settings.csv) - "
+                       "EWMA only for: " + ", ".join(no_carry))
     run_breakout = st.checkbox("Breakout", value=get_setting('run_breakout', False), key="run_strategy_breakout")
     run_ewma_norm = st.checkbox("EWMA Norm", value=get_setting('run_ewma_norm', False), key="run_strategy_ewma_norm")
     run_carry_spans = st.checkbox(

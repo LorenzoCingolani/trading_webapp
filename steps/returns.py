@@ -33,6 +33,15 @@ def pct_returns(px, current_price=None):
     return px.diff() / current_price.shift(1)
 
 
+def weekly_returns(daily: pd.DataFrame) -> pd.DataFrame:
+    """Compound daily % returns (DatetimeIndex) into Friday-ending weekly % returns.
+
+    Used for correlations across instruments: markets close at different times of day, so daily
+    closes aren't synchronous and understate correlations between time zones. Days with no price
+    (holidays) are skipped within the week; weeks with no data for an instrument stay NaN."""
+    return (1 + daily).resample('W-FRI').prod(min_count=1) - 1
+
+
 def pct_returns_of(df: pd.DataFrame, price_col: str = 'PX_CLOSE_1D', fallback_col: str = None) -> pd.Series:
     """pct_returns() from df's own columns.
 

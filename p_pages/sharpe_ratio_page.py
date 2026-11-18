@@ -9,15 +9,15 @@ from steps.multiplier_utils import diversification_multiplier
 from steps.volatility import simple_price_volatility
 from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files, show_multiplier_correlation_audit
 from steps.fx_utils import to_usd, DIRECT_QUOTE
-from steps.returns import current_price_of, pct_returns, pct_returns_of
+from steps.returns import current_price_of, pct_returns, pct_returns_of, weekly_returns
 
 TRADING_DAYS = 256
 SHARPE_RESULTS_FILE = os.path.join('DATA', 'output_instruments', 'sharpe_results.json')
 SHARPE_RESULTS_CSV_FILE = os.path.join('DATA', 'output_instruments', 'sharpe_results.csv')
-SHARPE_RESULTS_XLSX_FILE = os.path.join('DATA', 'output_instruments', 'sharpe_results.xlsx')
+SHARPE_RESULTS_XLSX_FILE = os.path.join('DATA', 'output_instruments', 'performance_metrics_instrument.xlsx')
 NORMAL_TAIL_RATIO = 4.43  # 1st/30th and 99th/70th percentile ratios both equal this for a Gaussian
 # Individual EWMA speed versions are excluded from weighting/blending below whenever a
-# 'combined' (FDM-blended) version exists for the same instrument - same fix as the
+# 'EWMA_combined' (FDM-blended) version exists for the same instrument - same fix as the
 # Validation page's _EWMA_SPEED_RE, for the same reason (double-counting EWMA's contribution).
 _EWMA_SPEED_RE = re.compile(r'^EWMA\d{3}$')
 
@@ -349,7 +349,7 @@ def run():
             if os.path.exists(SHARPE_RESULTS_XLSX_FILE):
                 with open(SHARPE_RESULTS_XLSX_FILE, 'rb') as fh:
                     st.download_button("Download Excel (one sheet per instrument)", fh.read(),
-                                       file_name='sharpe_results.xlsx',
+                                       file_name='performance_metrics_instrument.xlsx',
                                        mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
             st.write(f"Saved results to {SHARPE_RESULTS_XLSX_FILE} (one sheet per instrument) and {SHARPE_RESULTS_CSV_FILE}")
         show_generated_files([SHARPE_RESULTS_FILE, SHARPE_RESULTS_CSV_FILE, SHARPE_RESULTS_XLSX_FILE], heading="Generated files (Performance Metrics)")
@@ -384,6 +384,8 @@ def run():
             continue
         inst = file.split('_')[0]
         version = file.split('_')[-1].replace('.csv', '')
+        if version == 'combined' and file.endswith('_EWMA_combined.csv'):
+            version = 'EWMA_combined'  # 'combined' alone didn't say it's EWMA only (no carry)
         csvs_dictionary.setdefault(inst, {})[version] = df
 
     sharpes = []
@@ -632,7 +634,9 @@ def run():
             PDM_UPPER_BOUND = 2
             # Negative off-diagonal correlations are floored at zero for the multiplier only;
             # the raw matrix is what's shown alongside it in the details expander below.
-            pdm_result = diversification_multiplier(px_pct_df.corr(), w_vec, PDM_UPPER_BOUND)
+            # Weekly correlations, same as steps/p3_pdm.py (daily ones are too low across time zones)
+            weekly_corr = weekly_returns(px_pct_df).dropna().corr()
+            pdm_result = diversification_multiplier(weekly_corr, w_vec, PDM_UPPER_BOUND)
             pdm_value = pdm_result.multiplier if pd.notna(pdm_result.multiplier) else 1.0
 
             # Alpha/Beta benchmark: simply holding every instrument with the same instrument
@@ -799,7 +803,7 @@ def run():
         elif os.path.exists(SHARPE_RESULTS_XLSX_FILE):
             with open(SHARPE_RESULTS_XLSX_FILE, 'rb') as fh:
                 st.download_button("Download Excel (one sheet per instrument)", fh.read(),
-                                   file_name='sharpe_results.xlsx',
+                                   file_name='performance_metrics_instrument.xlsx',
                                    mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     else:
         st.write("No strategy output files found.")
@@ -808,7 +812,7 @@ def run():
     selected_inst = st.selectbox("Select Instrument", instruments)
 
     all_versions = [v for v in csvs_dictionary[selected_inst].keys() if v != "results"]
-    has_combined_ewma = 'combined' in all_versions
+    has_combined_ewma = 'EWMA_combined' in all_versions
     versions = [v for v in all_versions if not (has_combined_ewma and _EWMA_SPEED_RE.match(v))]
     n_versions = len(versions)
     default_weight = 1.0 / n_versions if n_versions > 0 else 0.0
@@ -845,7 +849,13 @@ def run():
             sum_weighted_sharpe += weighted
 
     st.dataframe(pd.DataFrame(weighted_sharpes))
-    st.write(f"**Sum of Weighted Sharpe Ratios:** {sum_weighted_sharpe:.4f}")
+    st.write(f"**Sum of Weighted Sharpe Ratios (rough indicator):** {sum_weighted_sharpe:.4f}")
+    st.caption(
+        "This is a weighted average of the separate Sharpe ratios, not the Sharpe of the combined "
+        "strategy: it ignores diversification between the versions and the forecast diversification "
+        f"multiplier, so the real combination is usually better. For {selected_inst}'s actual combined "
+        "result see its Combined_forecast_based and Combined_dollar_pnl columns above."
+    )
 
     st.subheader(f"Returns Time Series for {selected_inst} (first 10 rows per version)")
     tabs = st.tabs(versions)

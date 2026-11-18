@@ -46,7 +46,7 @@ def framework_main(
 
     aums = []
     navs = []
-    all_alpha_forecast, all_px_closes, all_std_dev = {}, {}, {}
+    all_alpha_forecast, all_px_closes, all_std_dev, all_contracts = {}, {}, {}, {}
     costs_by_instrument = {}
     product_list = list(csv_dictionary.keys())
 
@@ -66,6 +66,11 @@ def framework_main(
                 all_alpha_forecast[instrument] = get_col_data(forecast_data, 'FinalForecast')
             all_px_closes[instrument] = get_col_data(source_data, 'PX_CLOSE_1D', 'Date', date_format)
             all_std_dev[instrument] = simple_price_volatility(all_px_closes[instrument])
+            if 'near_contract' in source_data.reset_index().columns:
+                near = get_col_data(source_data, 'near_contract', 'Date', date_format)
+                # Contract held at the close: the new one from the close of the day before a
+                # switch - same rule as current_price in tools/build_from_norgate.py
+                all_contracts[instrument] = near.shift(-1).fillna(near)
         except Exception as ex:
             st.warning(f'Complete data is not available for {instrument}: {ex}')
         progress_bar.progress((idx + 1) / len(product_list))
@@ -218,6 +223,16 @@ def framework_main(
         index=alpha_forecast_df.index,
         columns=new_cols
     )
+    # Positions and trades are whole contracts: write them as integers, not -29.0
+    pos_cols = [c for c in new_cols if c.endswith(('_trades_needed', '_target_pos', '_current_pos'))]
+    trades_df[pos_cols] = trades_df[pos_cols].round().astype('Int64')
+    # Which contract the target position is in (e.g. 6E-2026Z), next to the target
+    target_suffix = 'markov_target_pos' if is_markov else 'alpha_target_pos'
+    for inst, contracts in all_contracts.items():
+        target_col = f'{inst}_{target_suffix}'
+        if target_col in trades_df.columns:
+            held = contracts[~contracts.index.duplicated(keep='last')].reindex(trades_df.index).ffill()
+            trades_df.insert(trades_df.columns.get_loc(target_col) + 1, f'{inst}_contract', held.to_numpy())
     # Portfolio-level breakdown, so you don't have to manually sum the per-instrument pnl
     # columns yourself:
     # - total_pnl_intraday_trades: trading costs of the day's trades (half spread + execution

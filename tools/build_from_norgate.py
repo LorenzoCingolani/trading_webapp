@@ -5,6 +5,7 @@ Reads DATA/instrument_settings.csv (one row per instrument):
     file_name       name of the file to write (= instrument name in the app)
     spread_ticks    typical bid-ask spread in ticks (used for the cost calculation)
     EXECUTION_COST, CLEARING_COST   your broker's costs per contract, in the instrument's currency
+    USE_CARRY       Y/N - not used here; Strategy Analysis skips carry for N (steps/p1_analysis.py)
 
 and writes one CSV per instrument with the columns the app reads:
     PX_CLOSE_1D    Norgate's back-adjusted continuous price (&SYM_CCB)

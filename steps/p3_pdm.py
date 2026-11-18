@@ -7,7 +7,7 @@ import streamlit as st
 from strategies import save
 from steps.multiplier_utils import diversification_multiplier
 from steps.pipeline_info import show_multiplier_correlation_audit
-from steps.returns import current_price_of, pct_returns
+from steps.returns import current_price_of, pct_returns, weekly_returns
 
 PDM_UPPER_BOUND = 2
 
@@ -79,9 +79,11 @@ def pdm_main(fm: Dict, csv_dictionary: Dict[str, pd.DataFrame]) -> float:
     px_close_df = pd.concat(all_px_closes.values(), axis=1, keys=all_px_closes.keys())
     held_df = pd.concat(all_held.values(), axis=1, keys=all_held.keys())
     # Back-adjusted price change / held-contract price (= pct_change for files without 'near')
-    px_close_pct_df = pct_returns(px_close_df, held_df).dropna()
+    px_close_pct_df = pct_returns(px_close_df, held_df)
 
-    Cmat = px_close_pct_df.corr()
+    # Weekly, not daily: markets close at different times of day, so daily correlations between
+    # time zones (e.g. ES vs Euro Stoxx) come out too low and the PDM too high.
+    Cmat = weekly_returns(px_close_pct_df).dropna().corr()
 
     # Negative off-diagonal correlations are floored at zero for the multiplier only; Cmat (raw)
     # is what's displayed and saved as CorrMat.

@@ -40,6 +40,22 @@ FORECAST_CAP = 20.0
 MULTIPLIER_CAP = 2.5
 
 
+INSTRUMENT_SETTINGS = os.path.join('DATA', 'instrument_settings.csv')
+
+
+def instruments_without_carry(path: str = INSTRUMENT_SETTINGS) -> set:
+    """Instruments with USE_CARRY = N in instrument_settings.csv (e.g. seasonal commodities, where
+    the near/far gap measures the season rather than carry). Missing file/column/row = carry on."""
+    try:
+        settings = pd.read_csv(path)
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return set()
+    if 'USE_CARRY' not in settings.columns or 'file_name' not in settings.columns:
+        return set()
+    off = settings['USE_CARRY'].astype(str).str.strip().str.upper().isin(['N', 'NO', 'FALSE', '0'])
+    return set(settings.loc[off, 'file_name'].astype(str))
+
+
 def _format_seconds(seconds: float) -> str:
     seconds = max(0, int(seconds))
     minutes, seconds = divmod(seconds, 60)
@@ -317,7 +333,10 @@ def main_analysis(
             'TICK_VALUE' in data.columns and 'TICK_SIZE' in data.columns
             and pd.notna(data['TICK_VALUE'].iloc[0]) and pd.notna(data['TICK_SIZE'].iloc[0])
         )
-        carry_enabled = 'carry' in ModelsList and (carry_has_point_value or carry_has_tick) and (
+        carry_switched_off = Inst_name in instruments_without_carry()
+        if carry_switched_off and ('carry' in ModelsList or 'carry_spans' in ModelsList):
+            st.info(f'Carry is switched off for {Inst_name} (USE_CARRY = N in DATA/instrument_settings.csv)')
+        carry_enabled = 'carry' in ModelsList and not carry_switched_off and (carry_has_point_value or carry_has_tick) and (
             'far' in data.columns or ('investing_rate' in data.columns and 'funding_rate' in data.columns)
         )
 
@@ -330,11 +349,11 @@ def main_analysis(
             AvgCapForecastList.append(res.avg_abs_val_capped_forecast)
             AvgCapForecastDict[res.name] = res.avg_abs_val_capped_forecast
         else:
-            if 'carry' in ModelsList and ('far' in data.columns or ('investing_rate' in data.columns and 'funding_rate' in data.columns)):
+            if 'carry' in ModelsList and not carry_switched_off and ('far' in data.columns or ('investing_rate' in data.columns and 'funding_rate' in data.columns)):
                 st.warning('Skipping Carry Strategy because tick/point value information is missing.')
 
         carry_spans_enabled = (
-            'carry_spans' in ModelsList and (carry_has_point_value or carry_has_tick)
+            'carry_spans' in ModelsList and not carry_switched_off and (carry_has_point_value or carry_has_tick)
             and 'far' in data.columns and 'near' in data.columns
         )
 
@@ -384,7 +403,7 @@ def main_analysis(
             except Exception as ex:
                 st.warning(f'Carry Spans Strategy failed for {Inst_name}: {ex}')
         else:
-            if 'carry_spans' in ModelsList and 'far' in data.columns and 'near' in data.columns:
+            if 'carry_spans' in ModelsList and not carry_switched_off and 'far' in data.columns and 'near' in data.columns:
                 st.warning('Skipping Carry Spans Strategy because tick/point value information is missing.')
 
         NModels = len(StrategyName)
@@ -410,6 +429,9 @@ def main_analysis(
 
         active_family_count = sum(count > 0 for count in [ewma_count, carry_count, ewma_norm_count, carry_spans_count])
         default_family_weight = 1.0 / active_family_count if active_family_count else 0.0
+        # Widget keys include which families are active, so the default weights reset when that
+        # changes (e.g. carry switched off) instead of keeping a stale 0.5 from an earlier run.
+        families_key = ''.join('1' if c else '0' for c in (ewma_count, carry_count, ewma_norm_count, carry_spans_count))
 
         ewma_weight = st.number_input(
             "EWMA Weight",
@@ -417,7 +439,7 @@ def main_analysis(
             max_value=1.0,
             value=default_family_weight if ewma_count > 0 else 0.0,
             step=0.01,
-            key=f"ewma_weight_{ins_name}",
+            key=f"ewma_weight_{ins_name}_{families_key}",
             disabled=ewma_count == 0,
         )
         carry_weight = st.number_input(
@@ -426,7 +448,7 @@ def main_analysis(
             max_value=1.0,
             value=default_family_weight if carry_count > 0 else 0.0,
             step=0.01,
-            key=f"carry_weight_{ins_name}",
+            key=f"carry_weight_{ins_name}_{families_key}",
             disabled=carry_count == 0,
         )
         ewma_norm_weight = st.number_input(
@@ -435,7 +457,7 @@ def main_analysis(
             max_value=1.0,
             value=default_family_weight if ewma_norm_count > 0 else 0.0,
             step=0.01,
-            key=f"ewma_norm_weight_{ins_name}",
+            key=f"ewma_norm_weight_{ins_name}_{families_key}",
             disabled=ewma_norm_count == 0,
         )
         carry_spans_weight = st.number_input(
@@ -444,7 +466,7 @@ def main_analysis(
             max_value=1.0,
             value=default_family_weight if carry_spans_count > 0 else 0.0,
             step=0.01,
-            key=f"carry_spans_weight_{ins_name}",
+            key=f"carry_spans_weight_{ins_name}_{families_key}",
             disabled=carry_spans_count == 0,
         )
         biased_weights = {
