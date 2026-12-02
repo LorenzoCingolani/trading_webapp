@@ -1,6 +1,9 @@
-import pandas as pd
+import os
 
-from steps.p1_analysis import instruments_without_carry
+import pandas as pd
+import pytest
+
+from steps.p1_analysis import INSTRUMENT_SETTINGS, instruments_without_carry
 
 
 def test_reads_n_flags(tmp_path):
@@ -17,6 +20,7 @@ def test_missing_file_or_column_means_carry_on(tmp_path):
     assert instruments_without_carry(str(p)) == set()
 
 
+@pytest.mark.skipif(not os.path.exists(INSTRUMENT_SETTINGS), reason='no DATA/instrument_settings.csv (e.g. code-only copy)')
 def test_project_settings():
     assert {'NG', 'HO', 'ZC', 'ZS', 'ZW', 'SB', 'LE'} <= instruments_without_carry()
     assert not {'ES', 'ZN', '6E', 'GC', 'CL'} & instruments_without_carry()
