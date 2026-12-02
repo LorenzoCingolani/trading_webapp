@@ -5,3 +5,7 @@ DATA/checkpoints/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Data (vendor licence + repo size); keep only the instrument settings
+DATA/*
+!DATA/instrument_settings.csv

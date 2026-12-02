@@ -70,7 +70,20 @@ def exchange_rate(currency: str):
         if pair in fx:
             rate = nd.price_timeseries(pair, timeseriesformat='pandas-dataframe')['Close'].dropna().iloc[-1]
             return round(float(rate), 6), convention
-    raise ValueError(f'no {currency}/USD rate in Norgate Forex Spot')
+    # No Forex Spot subscription: use the CME currency future (USD per unit; 6J is USD per 100 JPY).
+    # It differs from spot by the forward points (~0.3%), which is negligible for a single static rate.
+    if currency in FX_FUTURES:
+        future, scale = FX_FUTURES[currency]
+        usd_per_unit = float(nd.price_timeseries('&' + future, timeseriesformat='pandas-dataframe')['Close'].dropna().iloc[-1]) * scale
+        if currency in USD_BASE:  # quoted the market way, e.g. USDJPY = 160.7
+            return round(1.0 / usd_per_unit, 6), 'USDXXX'
+        return round(usd_per_unit, 6), 'XXXUSD'
+    raise ValueError(f'no {currency}/USD rate in Norgate Forex Spot or FX futures')
+
+
+FX_FUTURES = {'EUR': ('6E', 1.0), 'GBP': ('6B', 1.0), 'JPY': ('6J', 0.01), 'AUD': ('6A', 1.0),
+              'CAD': ('6C', 1.0), 'CHF': ('6S', 1.0)}
+USD_BASE = {'JPY', 'CAD', 'CHF'}
 
 
 def build(market: str, spread_ticks: float, execution_cost: float, clearing_cost: float) -> pd.DataFrame:
@@ -87,7 +100,16 @@ def build(market: str, spread_ticks: float, execution_cost: float, clearing_cost
     contracts = sorted(nd.futures_market_session_contracts(market), key=contract_key)
     closes = {c: pd.Series(to_tick(s, tick), index=s.index) for c in contracts
               for s in [nd.price_timeseries(c, timeseriesformat='pandas-dataframe')['Close']]}
-    next_of = dict(zip(contracts, contracts[1:]))
+    # far = the contract the series actually rolls into next (carry.py assumes a gap of
+    # 1 / ROLLS_PER_YEAR), not the next listed one - for GC that is often a thin serial month
+    # with no prices. The last held contract has no next roll yet: use the next listed contract
+    # in the recent roll cycle.
+    held = list(dict.fromkeys(df['near_contract']))
+    next_of = dict(zip(held, held[1:]))
+    cycle = {int(m) % 100 for m in raw['Delivery Month'].iloc[-504:]}
+    later = [c for c in contracts if contract_key(c) > contract_key(held[-1]) and contract_key(c) % 100 in cycle]
+    if later:
+        next_of[held[-1]] = later[0]
     df['far_contract'] = df['near_contract'].map(next_of)
     df['far'] = [closes.get(c, pd.Series(dtype=float)).get(d, np.nan) if isinstance(c, str) else np.nan
                  for d, c in zip(df.index, df['far_contract'])]
