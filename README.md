@@ -1,4 +1,4 @@
-﻿# Trading Web Application
+# Trading Web Application
 
 A comprehensive Streamlit-based trading analysis platform designed to perform quantitative market analysis using multiple trading strategies and generate actionable trading signals. The application processes market data through various strategies (EWMA, Carry, Breakout, Stochastic) and produces outputs for portfolio management and order execution.
 
@@ -74,7 +74,6 @@ Sized Position
 Rounded Position
 Open Position
 Required Trade Size
-<img width="170" height="421" alt="image" src="https://github.com/user-attachments/assets/47cfc1c1-5027-49d1-8f36-5b901fafb7d1" />
 
 
 ## Setup Instructions
@@ -226,8 +225,8 @@ Order Files (DATA/order_folder/)
 
 ## Contributing
 
-This is a private trading application. For questions or improvements, contact the development team.
+Personal research project. Issues and suggestions are welcome via GitHub.
 
 ## License
 
-Proprietary - All rights reserved ( Lorenzo ).
+MIT - see `LICENSE`. Third-party reference code is listed in `THIRD_PARTY_NOTICES.md` and is not covered by this licence.
