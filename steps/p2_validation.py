@@ -116,6 +116,43 @@ def forecast(commodity_data: list[pd.DataFrame], Weights: np.ndarray) -> tuple[f
 
     return FinalForecast, M
 
+def expanding_corr(series: list[np.ndarray]) -> np.ndarray:
+    """Correlation matrix of rows 0..t for every t, shape (T, k, k) - the same numbers as
+    pd.DataFrame(series).T.iloc[:t+1].corr() (pairwise-complete Pearson; NaN where fewer than 2
+    common observations or a zero variance), computed in one pass with running sums instead of
+    re-correlating the whole history every day (O(T) instead of O(T^2))."""
+    x = np.column_stack([np.asarray(s, dtype=float) for s in series])
+    T, k = x.shape
+    out = np.full((T, k, k), np.nan)
+    for i in range(k):
+        for j in range(i, k):
+            both = np.isfinite(x[:, i]) & np.isfinite(x[:, j])
+            a, b = np.where(both, x[:, i], 0.0), np.where(both, x[:, j], 0.0)
+            n = np.cumsum(both)
+            # shift by the first common value so the running sums stay well conditioned
+            first = np.flatnonzero(both)
+            if first.size:
+                a = np.where(both, a - x[first[0], i], 0.0)
+                b = np.where(both, b - x[first[0], j], 0.0)
+            sa, sb = np.cumsum(a), np.cumsum(b)
+            with np.errstate(invalid='ignore', divide='ignore'):
+                cov = np.cumsum(a * b) - sa * sb / n
+                va = np.cumsum(a * a) - sa * sa / n
+                vb = np.cumsum(b * b) - sb * sb / n
+                # pandas gives NaN for a zero variance; running sums leave ~1e-16 residue instead
+                tiny = 1e-12 * np.maximum(np.cumsum(a * a) + np.cumsum(b * b), 1e-300)
+                ok = (n >= 2) & (va > tiny) & (vb > tiny)
+                r = np.where(ok, cov / np.sqrt(np.where(ok, va * vb, 1.0)), np.nan)
+            out[:, i, j] = out[:, j, i] = np.clip(r, -1.0, 1.0)
+    return out
+
+
+def _same_sorted_dates(frames: list[pd.DataFrame]) -> bool:
+    d0 = frames[0]['Date'].reset_index(drop=True)
+    return (d0.is_monotonic_increasing and d0.is_unique
+            and all(f['Date'].reset_index(drop=True).equals(d0) for f in frames[1:]))
+
+
 def validation_main(inst_names: list[str],
                     control_dictionary: dict,
                     validation_days: int,
@@ -177,14 +214,29 @@ def validation_main(inst_names: list[str],
         day_bar = st.progress(0.0)
         day_status = st.empty()
 
+        frames = list(commodity_data.values())
+        fast = _same_sorted_dates(frames)
+        if fast:
+            # Same result as the per-day loop below, without re-correlating the whole history
+            # every day: row t of each model is exactly the 'Date <= day' subset's last row.
+            corr_by_day = expanding_corr(_return_series(frames))
+            forecasts_by_day = np.column_stack([f['capped_forecast'].to_numpy(dtype=float) for f in frames])
+            first_row = int(np.flatnonzero((model1['Date'] >= start_date).to_numpy())[0])
+
         for day_idx, day in enumerate(days_list, start=1):
-            # <= day, not < day: today's forecast is already known as of today's close and is
-            # what combines with the other models' today's forecasts to size today's position -
-            # using yesterday's forecasts here was an unintended extra day of lag on top of the
-            # shift(-1) each strategy already applies internally, not a deliberate no-lookahead.
-            commodity_subset = [df[df['Date'] <= day] for df in commodity_data.values()]
-            forecasted_value = forecast(commodity_subset, Weights)
-            validation_data.append((day, *forecasted_value))
+            if fast:
+                t = first_row + day_idx - 1
+                M = diversification_multiplier(corr_by_day[t], Weights, FDM_CAP).multiplier
+                final = np.clip(M * np.dot(Weights, forecasts_by_day[t]), -FORECAST_CAP, FORECAST_CAP)
+                validation_data.append((day, final, M))
+            else:
+                # <= day, not < day: today's forecast is already known as of today's close and is
+                # what combines with the other models' today's forecasts to size today's position -
+                # using yesterday's forecasts here was an unintended extra day of lag on top of the
+                # shift(-1) each strategy already applies internally, not a deliberate no-lookahead.
+                commodity_subset = [df[df['Date'] <= day] for df in frames]
+                forecasted_value = forecast(commodity_subset, Weights)
+                validation_data.append((day, *forecasted_value))
             if day_idx == 1 or day_idx == day_count or day_idx % 25 == 0:
                 day_bar.progress(day_idx / day_count if day_count else 1.0)
                 day_status.info(_progress_text(f"{ins_name} validation days", day_idx, day_count, instrument_start))

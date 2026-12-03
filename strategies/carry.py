@@ -221,13 +221,19 @@ def carry_commodity(data, standard_cost=0.0):
     data['distance']=roll_distance(data)
     valid_prices = (data['near'] != 0) & (data['far'] != 0)
     data['price_diff'] = np.where(valid_prices, data['far'] - data['near'], 0.0)
+    # Days with no far price (the next contract didn't trade, e.g. ZT before ~2008): keep the last
+    # known spread instead of a NaN forecast - a NaN combined forecast sizes the position to 0, so
+    # the backtest would close and reopen the whole position on missing data. Days before the first
+    # far price stay NaN.
+    data['price_diff'] = data['price_diff'].ffill()
     data['net_exp_ret']=data['price_diff']/data['distance']
 
     # Percentage equivalent of price_diff/net_exp_ret, kept as a companion column (same
     # preserve-and-add pattern as forecast_pct_return) - raw_carry/capped_forecast still build
     # from net_exp_ret unchanged, per the earlier deliberate decision to keep the carry signal
     # itself on the raw price basis.
-    data['pct_diff'] = np.where(valid_prices, (data['far'] - data['near']) / data['near'], 0.0)
+    data['pct_diff'] = pd.Series(np.where(valid_prices, (data['far'] - data['near']) / data['near'], 0.0),
+                                 index=data.index).ffill()
     data['pct_net_exp_ret'] = data['pct_diff'] / data['distance']
 
     data['stdev_decay']=2/(data['stdev_lookback']+1)
