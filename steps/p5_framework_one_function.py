@@ -90,6 +90,17 @@ def framework_main(
     if not isinstance(fm, pd.DataFrame):
         fm = pd.DataFrame(fm).T
     fm = fm[fm['INSTRUMENT'].isin(all_alpha_forecast.keys())]
+    # One instrument order for everything below. Series built from fm (weights, point values) and
+    # from the price/forecast tables used to come in different orders (fm follows input_main.csv,
+    # the tables follow the input files), and pandas sorts mixed-order results alphabetically - so
+    # when input_main.csv wasn't alphabetical, positions were handed to the wrong instruments
+    # (found 2026-12-03 after MNQ -> NQ: NG/NIY/NQ got each other's positions) and the output
+    # columns were mislabelled.
+    order = [i for i in alpha_forecast_df.columns if i in fm.index]
+    fm = fm.loc[order]
+    alpha_forecast_df, px_close_df, std_dev_df, has_price = (
+        t[order] for t in (alpha_forecast_df, px_close_df, std_dev_df, has_price)
+    )
 
     # Trading cost per contract traded: fill at the close +/- half the spread, plus execution +
     # clearing. Replaces the old flat 1% placeholder fill.
@@ -196,14 +207,17 @@ def framework_main(
         ]
 
         output = []
-        ret = np.array([list(val) for val in values])
+        # Columns are labelled in `order` (see above), so every Series is put in that order by name
+        ret = np.array([list(val.reindex(order)) if isinstance(val, pd.Series) else list(val) for val in values])
         for j in range(ret.shape[1]):
             for i in range(ret.shape[0]):
                 output.append(ret[i][j])
         trades.append(output)
 
-        alpha_current_pos = pd.Series(np.nan_to_num(target_pos), index=fm.index).fillna(0)
-        current_pos = pd.Series(np.nan_to_num(target_pos), index=fm.index)
+        # By instrument name, not by position in the list
+        held_pos = target_pos.reindex(fm.index).fillna(0)
+        alpha_current_pos = held_pos.copy()
+        current_pos = held_pos.copy()
 
         progress_bar2.progress((idx + 1) / len(date_list))
 

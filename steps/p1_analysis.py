@@ -236,7 +236,7 @@ def main_analysis(
     if "CARRY_SPANS" in selected_strategies:
         ModelsList.append('carry_spans')
 
-    MAParam = [2, 4, 8, 16, 32, 64]
+    MAParam = list(ewma.EWMA_SPEEDS)
     BreakParam = [(0.12, 20), (0.16, 20), (0.2, 20), (0.24, 20), (0.28, 20), (0.32, 20)]
 
     # daily_forecast_pct_return holds each rule's DAILY (not cumulative) forecast_pct_return -

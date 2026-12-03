@@ -129,6 +129,123 @@ def _profit_factor(returns: pd.Series) -> float:
     return float(gains / losses) if losses > 0 else np.nan
 
 
+PORTFOLIO_EQUITY_CSV = os.path.join('DATA', 'output_instruments', 'portfolio_equity_curve.csv')
+
+
+def _sharpe(returns: pd.Series) -> float:
+    r = returns.dropna()
+    return float(r.mean() / r.std() * np.sqrt(TRADING_DAYS)) if len(r) > 1 and r.std() > 0 else np.nan
+
+
+def portfolio_performance(order_df: pd.DataFrame) -> dict:
+    """Whole-portfolio results from the Position Sizing simulation (framework_main's output: one
+    row per day, indexed by date, with AUM, total_pnl_today = net P&L, total_pnl_carried_forward
+    = P&L before trading costs). Daily return = P&L / previous day's AUM.
+    Returns {'summary': dict, 'curve': DataFrame(Date, AUM, Drawdown), 'decades': DataFrame}."""
+    dates = pd.to_datetime(pd.Series(order_df.index), errors='coerce')
+    if 'Date' in order_df.columns and dates.isna().all():
+        dates = pd.to_datetime(order_df['Date'], errors='coerce').reset_index(drop=True)
+    aum = pd.to_numeric(order_df['AUM'], errors='coerce').reset_index(drop=True)
+    prev_aum = aum.shift(1).replace(0.0, np.nan)
+    net = pd.to_numeric(order_df['total_pnl_today'], errors='coerce').reset_index(drop=True) / prev_aum
+    gross = pd.to_numeric(order_df['total_pnl_carried_forward'], errors='coerce').reset_index(drop=True) / prev_aum
+    drawdown = aum / aum.cummax() - 1.0
+
+    curve = pd.DataFrame({'Date': dates, 'AUM': aum, 'Drawdown': drawdown, 'net_return': net,
+                          'gross_return': gross}).dropna(subset=['Date', 'AUM'])
+    years = (curve['Date'].iloc[-1] - curve['Date'].iloc[0]).days / 365.25 if len(curve) > 1 else np.nan
+    start, end = curve['AUM'].iloc[0], curve['AUM'].iloc[-1]
+    summary = {
+        'Start': curve['Date'].iloc[0].date(), 'End': curve['Date'].iloc[-1].date(), 'Years': years,
+        'Sharpe (net)': _sharpe(curve['net_return']), 'Sharpe (gross)': _sharpe(curve['gross_return']),
+        'CAGR': (end / start) ** (1.0 / years) - 1.0 if years and start > 0 and end > 0 else np.nan,
+        'Volatility': curve['net_return'].std() * np.sqrt(TRADING_DAYS),
+        'Max drawdown': curve['Drawdown'].min(), 'Start AUM': start, 'End AUM': end,
+    }
+
+    rows = []
+    for decade, part in curve.groupby((curve['Date'].dt.year // 10) * 10):
+        part_dd = part['AUM'] / part['AUM'].cummax() - 1.0
+        rows.append({
+            'Decade': f'{decade}s', 'From': part['Date'].iloc[0].date(), 'To': part['Date'].iloc[-1].date(),
+            'Sharpe (net)': _sharpe(part['net_return']), 'Sharpe (gross)': _sharpe(part['gross_return']),
+            'Return (avg yearly)': part['net_return'].mean() * TRADING_DAYS,
+            'Volatility': part['net_return'].std() * np.sqrt(TRADING_DAYS),
+            'Max drawdown (within decade)': part_dd.min(),
+        })
+    return {'summary': summary, 'curve': curve, 'decades': pd.DataFrame(rows)}
+
+
+def show_portfolio_performance(perf: dict) -> None:
+    """Charts and tables for portfolio_performance()'s output."""
+    import altair as alt
+
+    st.subheader("Portfolio performance (all instruments, Position Sizing simulation)")
+    s = perf['summary']
+    st.caption(
+        f"{s['Start']} to {s['End']} ({s['Years']:.1f} years). Daily return = that day's P&L / the "
+        "previous day's AUM. Net = after the trading costs the simulation actually charged; gross = before."
+    )
+    cols = st.columns(5)
+    cols[0].metric("Sharpe (net)", f"{s['Sharpe (net)']:.2f}", help=f"Gross: {s['Sharpe (gross)']:.2f}")
+    cols[1].metric("CAGR", f"{s['CAGR']:.1%}")
+    cols[2].metric("Volatility", f"{s['Volatility']:.1%}")
+    cols[3].metric("Max drawdown", f"{s['Max drawdown']:.1%}")
+    cols[4].metric("End AUM", f"${s['End AUM'] / 1e6:,.0f}m", help=f"Start: ${s['Start AUM'] / 1e6:,.0f}m")
+
+    curve = perf['curve']
+    st.caption("Account value (AUM), log scale - equal vertical distances are equal % moves")
+    st.altair_chart(
+        alt.Chart(curve).mark_line().encode(
+            x=alt.X('Date:T', title=None),
+            y=alt.Y('AUM:Q', scale=alt.Scale(type='log'), title='AUM ($)', axis=alt.Axis(format='$~s')),
+            tooltip=[alt.Tooltip('Date:T'), alt.Tooltip('AUM:Q', format='$,.0f')],
+        ).properties(height=320),
+        use_container_width=True,
+    )
+    st.caption("Drawdown: how far AUM is below its previous peak")
+    st.altair_chart(
+        alt.Chart(curve).mark_area(opacity=0.6, color='#c0392b').encode(
+            x=alt.X('Date:T', title=None),
+            y=alt.Y('Drawdown:Q', title='Drawdown', axis=alt.Axis(format='%')),
+            tooltip=[alt.Tooltip('Date:T'), alt.Tooltip('Drawdown:Q', format='.1%')],
+        ).properties(height=200),
+        use_container_width=True,
+    )
+    st.caption("By decade")
+    st.dataframe(
+        perf['decades'].style.format({
+            'Sharpe (net)': '{:.2f}', 'Sharpe (gross)': '{:.2f}', 'Return (avg yearly)': '{:.1%}',
+            'Volatility': '{:.1%}', 'Max drawdown (within decade)': '{:.1%}',
+        }),
+        use_container_width=True, hide_index=True,
+    )
+    st.caption(f"Daily curve saved to `{PORTFOLIO_EQUITY_CSV}`.")
+
+
+def _portfolio_turnover_from_orders(order_df: pd.DataFrame, weights: dict) -> float:
+    """Weighted average of each instrument's turnover in the real portfolio simulation (Carver's
+    definition: |trades| per year / (2 x average |position|)), each from its first traded day.
+    weights: {instrument name as in the order_df columns: weight}."""
+    terms, total_w = 0.0, 0.0
+    for inst, w in weights.items():
+        pos_col, trade_col = f'{inst}_alpha_current_pos', f'{inst}_alpha_trades_needed'
+        if pos_col not in order_df.columns or trade_col not in order_df.columns:
+            continue
+        pos = pd.to_numeric(order_df[pos_col], errors='coerce').fillna(0).to_numpy()
+        trades = pd.to_numeric(order_df[trade_col], errors='coerce').fillna(0).to_numpy()
+        live = np.flatnonzero((pos != 0) | (trades != 0))
+        if len(live) == 0:
+            continue
+        pos, trades = pos[live[0]:], trades[live[0]:]
+        avg_pos = np.abs(pos).mean()
+        if avg_pos == 0:
+            continue
+        terms += w * (np.abs(trades).sum() / (len(trades) / TRADING_DAYS)) / (2.0 * avg_pos)
+        total_w += w
+    return terms / total_w if total_w else np.nan
+
+
 def _available_weighted_sum(returns_df: pd.DataFrame, weights: dict) -> pd.Series:
     """Per day: sum of weight x return over the instruments with data that day, with those weights
     rescaled to the full weight total (Carver: instruments without data yet share out their
@@ -364,6 +481,8 @@ def run():
                     st.download_button("Download Excel (one sheet per instrument)", fh.read(),
                                        file_name='performance_metrics_instrument.xlsx',
                                        mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            if results.get("portfolio_perf") is not None:
+                show_portfolio_performance(results["portfolio_perf"])
             st.write(f"Saved results to {SHARPE_RESULTS_XLSX_FILE} (one sheet per instrument) and {SHARPE_RESULTS_CSV_FILE}")
         show_generated_files([SHARPE_RESULTS_FILE, SHARPE_RESULTS_CSV_FILE, SHARPE_RESULTS_XLSX_FILE], heading="Generated files (Performance Metrics)")
         if st.button("Run Performance Metrics Again", key="rerun_sharpe"):
@@ -627,6 +746,7 @@ def run():
     #   simulation, not a reimplementation) for the real multi-instrument $ AUM curve
     # These are two independent series, NOT one derived from the other - "gross vs net" on this
     # page refers only to the Sharpe Ratio (Gross)/(Net) columns, computed separately for each. ---
+    portfolio_perf = None
     valid_portfolio_insts = {
         k: v for k, v in per_instrument_combined.items()
         if pd.notna(v['weight']) and v['weight'] > 0
@@ -693,6 +813,22 @@ def run():
                 portfolio_gross_returns, portfolio_turnover, portfolio_costs,
                 portfolio_gross_returns.index.to_series(), portfolio_benchmark, is_dollar_based=False
             )
+            # Net: Carver's SC x Turnover per instrument, at portfolio level. Each instrument's yearly
+            # cost in return terms (SC_i x T_i x its own volatility) is weighted and scaled by the
+            # PDM, exactly like its returns above, and taken off the daily returns before the
+            # Sharpe is calculated. (Gross - SC x T on the portfolio Sharpe missed the PDM and
+            # used the portfolio's volatility instead of each instrument's.)
+            cost_daily = {}
+            for k, d in valid_portfolio_insts.items():
+                ret_k = d['combined_forecast_returns']
+                sc_t = d['costs'] * d['turnover'] if pd.notna(d['costs']) and pd.notna(d['turnover']) else 0.0
+                vol_k = ret_k.std() * np.sqrt(TRADING_DAYS)
+                cost_daily[k] = (ret_k.notna() * (sc_t * vol_k / TRADING_DAYS)).where(ret_k.notna())
+            cost_df = pd.concat(cost_daily.values(), axis=1, keys=list(cost_daily.keys()))
+            portfolio_cost_returns = (_available_weighted_sum(cost_df, weights_map) * pdm_value) \
+                .reindex(portfolio_gross_returns.index).fillna(0.0)
+            row_gross['Sharpe Ratio (Net)'] = _sharpe(portfolio_gross_returns - portfolio_cost_returns)
+            row_gross['Cost %'] = float(portfolio_cost_returns.mean() * TRADING_DAYS)
             row_gross['Instrument'] = 'PORTFOLIO'
             # Same version name as the single-instrument rows above (Combined_forecast_based),
             # not 'Gross_...' - this is an independent series, not "Net_dollar_pnl minus costs".
@@ -719,16 +855,32 @@ def run():
                 )
                 st.dataframe(order_df[['AUM', 'total_pnl_today']])
 
-            # Gross (before trading costs): total_pnl_today now includes costs, and the Net column
-            # below subtracts Standard Cost x Turnover - using it would count costs twice.
+            # Gross (before trading costs) from total_pnl_carried_forward; Net below from
+            # total_pnl_today (after the costs the simulation charged).
             dollar_pct_returns = order_df['total_pnl_carried_forward'] / order_df['AUM'].shift(1)
             row_net = _metrics_from_returns(
                 dollar_pct_returns, portfolio_turnover, portfolio_costs,
                 order_df.index.to_series(), portfolio_benchmark, is_dollar_based=True
             )
+            # Net, Cost % and Turnover from the simulation itself: the trading costs it actually
+            # charged (total_pnl_today = P&L after costs) and the turnover of its real positions.
+            # Gross - SC x Turnover underestimated the costs here (0.013 vs 0.064 Sharpe on the
+            # 2026-12-03 run): it leaves out the PDM, that a fixed $ cost per contract was larger
+            # relative to risk when contracts were worth less, and that the portfolio's realised
+            # volatility is below what the PDM assumes.
+            prev_aum = order_df['AUM'].shift(1)
+            net_pct_returns = order_df['total_pnl_today'] / prev_aum
+            row_net['Sharpe Ratio (Net) [$ P&L]'] = _sharpe(net_pct_returns)
+            row_net['Cost %'] = float(-(order_df['total_pnl_intraday_trades'] / prev_aum).mean() * TRADING_DAYS)
+            row_net['Turnover'] = _portfolio_turnover_from_orders(
+                order_df, {d['full_inst']: weights_map[k] for k, d in valid_portfolio_insts.items()}
+            )
             row_net['Instrument'] = 'PORTFOLIO'
             row_net['Version'] = 'Combined_dollar_pnl'
             sharpes.append(row_net)
+
+            portfolio_perf = portfolio_performance(order_df)
+            portfolio_perf['curve'].to_csv(PORTFOLIO_EQUITY_CSV, index=False)
         except Exception as ex:
             st.warning(f"Could not compute overall portfolio metrics: {ex}")
 
@@ -783,7 +935,12 @@ def run():
             "- **Sharpe Ratio (Net)** - Gross minus `Costs (SC) x Turnover`. Costs (SC) is already "
             "expressed in Sharpe Ratio units per trade, so multiplying by Turnover (trades/year) "
             "annualizes it into the same units as Sharpe itself - directly subtractable, unlike "
-            "Cost % which converts that same drag into %-return terms instead.\n"
+            "Cost % which converts that same drag into %-return terms instead. "
+            "PORTFOLIO rows are different: on Combined_dollar_pnl, Net [$ P&L], Cost % and Turnover "
+            "come straight from the Position Sizing simulation (the costs it actually charged, the "
+            "turnover of its real positions); on Combined_forecast_based, each instrument's "
+            "SC x Turnover x its own volatility is weighted and multiplied by the PDM like its "
+            "returns, and taken off the daily returns.\n"
             "- **Sortino** - like Sharpe, but only penalizes downside volatility (negative-day std). "
             "Blank if there are fewer than 20 negative-return days - too small a sample for the "
             "downside std to be a reliable estimate rather than a fluke of 1-2 unlucky days.\n"
@@ -825,6 +982,9 @@ def run():
                                    mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     else:
         st.write("No strategy output files found.")
+
+    if portfolio_perf is not None:
+        show_portfolio_performance(portfolio_perf)
 
     instruments = list(csvs_dictionary.keys())
     selected_inst = st.selectbox("Select Instrument", instruments)
@@ -915,7 +1075,8 @@ def run():
     st.session_state.sharpe_results = {
         "sharpes_df": sharpes_df.to_dict(orient="records"),
         "output_path": sharpe_results_path,
-        "csv_output_path": SHARPE_RESULTS_CSV_FILE
+        "csv_output_path": SHARPE_RESULTS_CSV_FILE,
+        "portfolio_perf": portfolio_perf,
     }
 
     returns_list = []
@@ -956,8 +1117,10 @@ def run():
             portfolio_sharpe = portfolio_returns.mean() / portfolio_returns.std() * np.sqrt(TRADING_DAYS)
         else:
             portfolio_sharpe = np.nan
-        st.subheader("Overall Portfolio Sharpe Ratio")
-        st.write(f"**Portfolio Sharpe Ratio (weighted): {portfolio_sharpe:.4f}**")
+        st.subheader(f"Selected instrument ({selected_inst}): blended strategies")
+        st.caption("This instrument only, its strategy versions blended with the weights above - "
+                   "the whole portfolio is in 'Portfolio performance' further up.")
+        st.write(f"**{selected_inst} blended Sharpe Ratio (weighted): {portfolio_sharpe:.4f}**")
         st.caption("Daily weighted portfolio_returns")
         st.line_chart(portfolio_returns, use_container_width=True)
         st.caption("Cumulative performance (running total of weighted portfolio_returns)")

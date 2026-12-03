@@ -45,8 +45,8 @@ def _strategy_explanations() -> dict:
     explanations = {}
 
     try:
-        from strategies.ewma import FORECAST_SCALARS as EWMA_SCALARS, CAP as EWMA_CAP
-        pairs = ", ".join(f"{f}d/{f * 4}d" for f in EWMA_SCALARS.keys())
+        from strategies.ewma import EWMA_SPEEDS, CAP as EWMA_CAP
+        pairs = ", ".join(f"{f}d/{f * 4}d" for f in EWMA_SPEEDS)
         explanations['EWMA'] = (
             f"Exponentially-weighted moving-average crossover: compares a fast EWMA of price to a slow "
             f"EWMA (fast/slow day pairs: {pairs}) to build a forecast, scaled per pair and capped at "

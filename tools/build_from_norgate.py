@@ -10,7 +10,7 @@ Reads DATA/instrument_settings.csv (one row per instrument):
 and writes one CSV per instrument with the columns the app reads:
     PX_CLOSE_1D    Norgate's back-adjusted continuous price (&SYM_CCB)
     near           Norgate's raw continuous price (&SYM): the front contract
-    far            the next contract's raw price, for carry (carry = far - near, unchanged)
+    far            the next contract's raw price, for carry (carry = near - far, strategies/carry.py)
     current_price  raw price of the contract held at each close, for % returns. Norgate switches
                    to the new contract at the close of the day before its delivery month changes,
                    so on that day it's the new contract's price.

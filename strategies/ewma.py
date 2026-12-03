@@ -12,6 +12,10 @@ from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns
 
 FORECAST_SCALARS = {2: 10.6, 4: 7.5, 8: 5.3, 16: 3.75, 32: 2.65, 64: 1.87}
+# Speeds Strategy Analysis runs. 2/8 dropped 2026-12-03: over the 49-year Norgate history it lost
+# money even before costs (average gross Sharpe -0.02, negative on 9 of 28 instruments) yet passed
+# the cost filter on most of them; Carver leaves it out in practice too.
+EWMA_SPEEDS = [4, 8, 16, 32, 64]
 CAP = 20.0
 FDM_CAP = 2.0
 TRADING_DAYS = 256
@@ -238,6 +242,18 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
             }
 
     summary_df = pd.DataFrame(summary_rows)
+
+    # Remove per-speed files this run didn't write (speed dropped from the list, or now failing
+    # the cost filter) - otherwise a stale file from an earlier run stays in output_instruments/
+    # and the Sharpe page / later steps keep picking it up.
+    for fast in FORECAST_SCALARS:
+        if fast not in passed:
+            stale = os.path.join(output_folder, f'{Inst_name}_EWMA{fast:03d}.csv')
+            if os.path.exists(stale):
+                os.remove(stale)
+    stale_combined = os.path.join(output_folder, f'{Inst_name}_EWMA_combined.csv')
+    if not passed and os.path.exists(stale_combined):
+        os.remove(stale_combined)
 
     if passed:
         speeds = sorted(passed.keys())
