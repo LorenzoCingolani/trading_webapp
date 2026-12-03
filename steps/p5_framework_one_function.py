@@ -24,6 +24,13 @@ def trade_costs(data: pd.DataFrame):
     return half_spread, float(commission)
 
 
+# Carver's position buffering (AFTS strategy 8, afts_code chapter8.apply_buffering_to_positions):
+# no trade while the current position is within +/- BUFFER_SIZE x the average position (the
+# position at a forecast of +10) around the optimal position; outside it, trade only to the nearest
+# edge. 0 = trade to the rounded optimal position every day (the behaviour before 2026-12-03).
+BUFFER_SIZE = 0.10
+
+
 def framework_main(
     fm: dict,
     combinedForcastFolderPath: str,
@@ -32,7 +39,8 @@ def framework_main(
     date_format: str,
     aum: float,
     is_markov: bool = False,
-    std_dev_days: int = 20
+    std_dev_days: int = 20,
+    buffer_size: float = BUFFER_SIZE,
 ) -> pd.DataFrame:
     def get_col_data(data: pd.DataFrame, col_name: str, date_col: str = 'Date', date_format: str = '%Y-%m-%d') -> pd.Series:
         if date_col not in data.columns:
@@ -148,8 +156,15 @@ def framework_main(
         cash_vol_tgt_daily = [aum * 0.2 / math.sqrt(256)] * len(alpha_forecast)
         vol_scalar = (aum * 0.2 / math.sqrt(256)) / ivv
         pos_contracts = vol_scalar * alpha_forecast / 10
-        target_pos = pos_contracts * PDM * fm['INSTRUMENT_WEIGHTS']
-        target_pos = pd.to_numeric(target_pos, errors='coerce').fillna(0).round().astype(int)
+        optimal_pos = pd.to_numeric(pos_contracts * PDM * fm['INSTRUMENT_WEIGHTS'], errors='coerce')
+        # Buffering (see BUFFER_SIZE): zone = optimal +/- buffer_size x average position (forecast
+        # +10), edges rounded; keep the current position inside the zone, else move to the nearest
+        # edge. With buffer_size 0 both edges are the rounded optimal position.
+        average_pos = pd.to_numeric(vol_scalar * PDM * fm['INSTRUMENT_WEIGHTS'], errors='coerce').abs()
+        buffer_lower = (optimal_pos - buffer_size * average_pos).round()
+        buffer_upper = (optimal_pos + buffer_size * average_pos).round()
+        target_pos = alpha_current_pos.astype(float).clip(lower=buffer_lower, upper=buffer_upper)
+        target_pos = target_pos.where(optimal_pos.notna(), 0.0).fillna(0).round().astype(int)  # can't size: 0
         target_pos = target_pos.where(has_price.loc[date], alpha_current_pos).astype(int)  # no price: hold
         trades_needed = target_pos - alpha_current_pos
         trades_needed = pd.to_numeric(trades_needed, errors='coerce').round().fillna(0).astype(int)
@@ -201,7 +216,7 @@ def framework_main(
         values = [
             alpha_forecast, px_closes, one_perc_change, block_value, price_volatility,
             cash_vol_tgt_daily, std_dev, icv, ivv, vol_scalar,
-            pos_contracts, trades_needed, target_pos,
+            pos_contracts, trades_needed, optimal_pos, buffer_lower, buffer_upper, target_pos,
             execution_price, daily_instrument_pnls, daily_current_pnls,
             alpha_current_pos
         ]
@@ -228,6 +243,7 @@ def framework_main(
         'cash_vol_daily', 'std_dev', 'icv', 'ivv', 'vol_scalar',
         'markov_subsystem_position' if is_markov else 'alpha_subsystem_position',
         'markov_trades_needed' if is_markov else 'alpha_trades_needed',
+        'optimal_pos', 'buffer_lower', 'buffer_upper',  # unrounded optimal (x PDM x weight) and the buffer zone
         'markov_target_pos' if is_markov else 'alpha_target_pos',
         'execution_price',
         'pnl_intraday_trades', 'pnl_carried_forward',

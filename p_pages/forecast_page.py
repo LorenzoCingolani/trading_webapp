@@ -1,7 +1,7 @@
 import streamlit as st
 import os
 import pandas as pd
-from steps.p5_framework_one_function import framework_main
+from steps.p5_framework_one_function import framework_main, BUFFER_SIZE
 from steps.p3_pdm import pdm_main
 from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
 
@@ -17,6 +17,9 @@ def run():
         "For each active instrument: sizes a target position from its combined forecast, scaled to a "
         "20% annualized volatility target on the portfolio AUM ($10,000,000 by default), then multiplies "
         "by the Portfolio Diversification Multiplier (PDM, see the PDM tab) and the instrument's weight. "
+        f"Buffering (Carver): no trade while the current position is within ±{BUFFER_SIZE:.0%} of the "
+        "average position (the position at a forecast of +10) around that optimal position; outside it, "
+        "trade only to the nearest edge (columns `optimal_pos`, `buffer_lower`, `buffer_upper`). "
         "Computes daily P&L from position changes and price moves, tracks running NAV, and writes an "
         "orders CSV to `DATA/order_folder/`."
     )
