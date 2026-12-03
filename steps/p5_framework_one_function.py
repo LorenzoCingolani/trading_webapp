@@ -118,10 +118,15 @@ def framework_main(
 
         one_perc_change = px_closes * 0.01
         block_value = one_perc_change * fm['POINT_VALUE']
-        price_volatility = np.round((std_dev / px_closes) * 100, 2)
+        # Not rounded: price cancels out (icv = std_dev x point_value), so sizing is right for any
+        # back-adjusted price level. Rounding to 2 decimals broke that on long histories, where
+        # the adjusted price drifts far from the held one (HO goes to -11x): tiny vol % rounded to
+        # 0.00 (division by zero) or was off by up to ~40%.
+        price_volatility = (std_dev / px_closes) * 100
         icv = price_volatility * block_value
         quote_convention = fm['QUOTE_CONVENTION'] if 'QUOTE_CONVENTION' in fm.columns else DIRECT_QUOTE
-        ivv = to_usd(icv, fm['EXCHANGE_RATE'], quote_convention)
+        # A day with zero volatility (price hasn't moved yet) can't be sized: NaN -> no position
+        ivv = pd.to_numeric(to_usd(icv, fm['EXCHANGE_RATE'], quote_convention), errors='coerce').replace(0.0, np.nan)
 
         # Same aum snapshot (as of the start of this day, before today's P&L) feeds both -
         # vol_scalar is what actually sizes today's position, and cash_vol_tgt_daily is just

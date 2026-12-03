@@ -57,7 +57,7 @@ def _strategy_explanations() -> dict:
         pass
 
     explanations['CARRY'] = (
-        "Carry: (far price - near price) normalized by an EWMA volatility estimate of near-price returns, "
+        "Carry: (near price - far price) normalized by an EWMA volatility estimate of near-price returns, "
         "single span (no smoothing choice), scaled by a fixed factor of 30 and capped at ±20. "
         "Position sizing targets 20% annualized volatility on a $10,000,000 notional AUM. "
         "(This is `strategies/carry.py`, an older single-span implementation - see Carry Spans below "

@@ -34,7 +34,7 @@ def _calc_turnover(capped_forecast, px, st_dev, point_value, exchange_rate,
     """
     one_pct_move = px * 0.01
     block_value = one_pct_move * point_value
-    price_volatility = (st_dev / px * 100).round(2)
+    price_volatility = st_dev / px * 100  # not rounded - see steps/p5_framework_one_function.py
     icv = price_volatility * block_value
     ivv = to_usd(icv, exchange_rate, quote_convention)
     daily_cash_vol_tgt = aum * 0.2 / 16

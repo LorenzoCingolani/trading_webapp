@@ -10,6 +10,31 @@ from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import pct_returns_of
 
 
+def _ewma_variance(sqreturns, decay):
+    """variance[1] = sqreturns[1]; variance[i] = decay[i]*sqreturns[i] + (1-decay[i])*variance[i-1].
+    Row 0 stays NaN. Same recursion as the old row-by-row data.loc loop (a NaN carries forward the
+    same way), on numpy arrays - the .loc version took ~10s per instrument."""
+    sq = np.asarray(sqreturns, dtype=float)
+    a = np.asarray(decay, dtype=float)
+    out = np.full(len(sq), np.nan)
+    if len(sq) > 1:
+        out[1] = sq[1]
+        for i in range(2, len(sq)):
+            out[i] = a[i] * sq[i] + (1 - a[i]) * out[i - 1]
+    return out
+
+
+def _running_sum_from_row1(values):
+    """cum[1] = values[1]; cum[i] = values[i] + cum[i-1]. Row 0 stays NaN, and a NaN carries forward
+    (unlike cumsum) - same as the old row-by-row data.loc loop."""
+    v = np.asarray(values, dtype=float)
+    out = np.full(len(v), np.nan)
+    if len(v) > 1:
+        out[1] = v[1]
+        for i in range(2, len(v)):
+            out[i] = v[i] + out[i - 1]
+    return out
+
 
 
 def calc(Inst_name,data, exchange_rate=1.0, point_value=50, standard_cost=0.0,
@@ -64,11 +89,7 @@ def carry_foreign(data, standard_cost=0.0):
     # strategies/ewma.py and carry_commodity() below) - the previous arbitrary constant (1.)
     # damped every subsequent value by a spurious factor that takes dozens of observations to
     # decay out, same bug already found and fixed elsewhere.
-    data.loc[1,'variance'] = data.loc[1,'sqreturns']
-    for i in range(2,len(data)):
-        data.loc[i,'variance']=\
-            data.loc[i,'stdev_decay']*data.loc[i,'sqreturns']+\
-                                (1-data.loc[i,'stdev_decay'])*data.loc[i-1,'variance']
+    data['variance'] = _ewma_variance(data['sqreturns'], data['stdev_decay'])
 
     # 'stdev' (no underscore) is the EWMA-decayed forecast-normalization volatility, kept
     # separate from 'st_dev' (the simple, non-decayed sizing volatility already in `data` from
@@ -113,11 +134,7 @@ def carry_foreign(data, standard_cost=0.0):
     # both pair the same (forecast, next realized return), just dated on different rows).
     data['forecast_pct_return'] = (data['capped_forecast'].shift(1) / 10) * data['near_pct_change']
 
-    data.loc[1,'cum_series'] = data.loc[1,'forecast*returns']
-
-    for i in range(2,len(data)):
-        data.loc[i,'cum_series']=\
-                    data.loc[i,'forecast*returns']+data.loc[i-1,'cum_series']
+    data['cum_series'] = _running_sum_from_row1(data['forecast*returns'])
 
     #sr=yearly_mean/yearly_stdev
     cum_series_stdev= np.std(data['forecast*returns'])
@@ -208,7 +225,7 @@ def carry_commodity(data, standard_cost=0.0):
     data['stdev_decay']=2/(stdev_lookback+1)
     # Daily price changes for the carry volatility: from the back-adjusted PX_CLOSE_1D, so roll
     # jumps in raw 'near' don't inflate it (Carver: spread from raw prices, vol from adjusted).
-    # The spread below still uses raw far - near.
+    # The spread below still uses raw near - far.
     vol_price = data['PX_CLOSE_1D'] if 'PX_CLOSE_1D' in data.columns else data['near']
     data['returns'] = pd.to_numeric(vol_price, errors='coerce').diff()
     data.loc[data.index[0], 'returns'] = 0
@@ -220,7 +237,11 @@ def carry_commodity(data, standard_cost=0.0):
                    "monthly rolls (distance 1/12), which is wrong for quarterly-rolling instruments.")
     data['distance']=roll_distance(data)
     valid_prices = (data['near'] != 0) & (data['far'] != 0)
-    data['price_diff'] = np.where(valid_prices, data['far'] - data['near'], 0.0)
+    # Carry = held (near) - later (far), as Carver (AFTS chapter10.calculate_annualised_carry:
+    # PRICE - CARRY): contango (far > near) -> negative -> short, backwardation -> long. This was
+    # far - near until 2026-12-03; the 49-year Norgate backtest showed that losing on 20 of 21
+    # instruments (average carry Sharpe -0.36, worst in bonds and FX).
+    data['price_diff'] = np.where(valid_prices, data['near'] - data['far'], 0.0)
     # Days with no far price (the next contract didn't trade, e.g. ZT before ~2008): keep the last
     # known spread instead of a NaN forecast - a NaN combined forecast sizes the position to 0, so
     # the backtest would close and reopen the whole position on missing data. Days before the first
@@ -232,14 +253,12 @@ def carry_commodity(data, standard_cost=0.0):
     # preserve-and-add pattern as forecast_pct_return) - raw_carry/capped_forecast still build
     # from net_exp_ret unchanged, per the earlier deliberate decision to keep the carry signal
     # itself on the raw price basis.
-    data['pct_diff'] = pd.Series(np.where(valid_prices, (data['far'] - data['near']) / data['near'], 0.0),
+    data['pct_diff'] = pd.Series(np.where(valid_prices, (data['near'] - data['far']) / data['near'], 0.0),
                                  index=data.index).ffill()
     data['pct_net_exp_ret'] = data['pct_diff'] / data['distance']
 
     data['stdev_decay']=2/(data['stdev_lookback']+1)
-    data.loc[1,'variance'] = data.loc[1,'sqreturns']
-    for i in range(2,len(data)):
-         data.loc[i,'variance']=data.loc[i,'stdev_decay']*data.loc[i,'sqreturns']+(1-data.loc[i,'stdev_decay'])*data.loc[i-1,'variance']
+    data['variance'] = _ewma_variance(data['sqreturns'], data['stdev_decay'])
     data['stdev']=data['variance']**.5
     data['stdev_yearly']=data['stdev']*16 
     data['raw_carry']=data['net_exp_ret']/data['stdev_yearly']
@@ -286,9 +305,7 @@ def carry_commodity(data, standard_cost=0.0):
     forecast_ret_sr=forecast_ret_mean*np.sqrt(252)/forecast_ret_stedv 
 
     #data['cum_series']=data n ['forecast*returns']+data['forecast*returns']
-    data.loc[1,'cum_series_carry'] = data.loc[1,'forecast*returns']
-    for i in range(2,len(data)):
-        data.loc[i,'cum_series_carry']=data.loc[i,'forecast*returns']+data.loc[i-1,'cum_series_carry']
+    data['cum_series_carry'] = _running_sum_from_row1(data['forecast*returns'])
 
     #sr=yearly_mean/yearly_stdev
     cum_series_stedv_carry= np.std(data['cum_series_carry'])*16

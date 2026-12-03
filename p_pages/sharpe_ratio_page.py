@@ -129,6 +129,19 @@ def _profit_factor(returns: pd.Series) -> float:
     return float(gains / losses) if losses > 0 else np.nan
 
 
+def _available_weighted_sum(returns_df: pd.DataFrame, weights: dict) -> pd.Series:
+    """Per day: sum of weight x return over the instruments with data that day, with those weights
+    rescaled to the full weight total (Carver: instruments without data yet share out their
+    weight). Equals the plain weighted sum on days every instrument has data; days with no data
+    at all are dropped."""
+    w = pd.Series(weights, dtype=float).reindex(returns_df.columns)
+    available = returns_df.notna()
+    w_available = available.mul(w, axis=1).sum(axis=1)
+    weighted = returns_df.mul(w, axis=1).sum(axis=1, min_count=1)
+    out = weighted * (w.sum() / w_available.replace(0.0, np.nan))
+    return out.dropna()
+
+
 def _net_sharpe(gross_sharpe: float, costs: float, turnover: float) -> float:
     """Carver's SR-units cost adjustment: Costs (SC) is a per-trade cost already expressed in
     Sharpe Ratio units, so multiplying by Turnover (trades/year) annualizes it into the same
@@ -211,7 +224,7 @@ def _isolated_instrument_sim(px: pd.Series, st_dev: pd.Series, forecast: pd.Seri
     already does that."""
     one_pct_move = px * 0.01
     block_value = one_pct_move * point_value
-    price_volatility = (st_dev / px * 100).round(2)
+    price_volatility = st_dev / px * 100  # not rounded - see steps/p5_framework_one_function.py
     icv = price_volatility * block_value
     ivv = to_usd(icv, exchange_rate, quote_convention)
     daily_cash_vol_tgt = aum * 0.2 / np.sqrt(TRADING_DAYS)
@@ -629,7 +642,10 @@ def run():
                 raw_df = pd.read_csv(os.path.join('DATA', 'input_instruments', f"{d['full_inst']}.csv"))
                 raw_df['Date'] = pd.to_datetime(raw_df['Date'], dayfirst=True, errors='coerce')
                 px_pct_map[inst_key] = pct_returns_of(raw_df).set_axis(raw_df['Date'])
-            px_pct_df = pd.concat(px_pct_map.values(), axis=1, keys=px_pct_map.keys()).dropna()
+            px_pct_all = pd.concat(px_pct_map.values(), axis=1, keys=px_pct_map.keys())
+            # Correlations (PDM) need the dates every instrument shares; the return series below
+            # do not - see _available_weighted_sum.
+            px_pct_df = px_pct_all.dropna()
             w_vec = np.array([weights_map[k] for k in px_pct_df.columns])
             PDM_UPPER_BOUND = 2
             # Negative off-diagonal correlations are floored at zero for the multiplier only;
@@ -642,16 +658,18 @@ def run():
             # Alpha/Beta benchmark: simply holding every instrument with the same instrument
             # weights (weighted average daily % return) - the portfolio version of the
             # instrument rows' benchmark (holding that one instrument).
-            portfolio_benchmark = (px_pct_df * w_vec).sum(axis=1) / w_vec.sum()
+            portfolio_benchmark = _available_weighted_sum(px_pct_all, weights_map) / sum(weights_map.values())
 
             # Gross: weight x PDM applied to each instrument's combined_forecast_returns,
             # summed across instruments - same combination structure as real position sizing
-            # (weight x PDM), just on the scale-free forecast-return series.
-            weighted_series = {
-                k: d['combined_forecast_returns'] * weights_map[k] for k, d in valid_portfolio_insts.items()
-            }
-            weighted_df = pd.concat(weighted_series.values(), axis=1, keys=weighted_series.keys()).dropna()
-            portfolio_gross_returns = weighted_df.sum(axis=1) * pdm_value
+            # (weight x PDM), just on the scale-free forecast-return series. Full history: each day
+            # uses the instruments that have data, weights rescaled to the same total (this used
+            # to keep only days where every instrument had data - from 2019 with MNQ).
+            forecast_returns_df = pd.concat(
+                [d['combined_forecast_returns'] for d in valid_portfolio_insts.values()],
+                axis=1, keys=list(valid_portfolio_insts.keys())
+            )
+            portfolio_gross_returns = _available_weighted_sum(forecast_returns_df, weights_map) * pdm_value
 
             total_w = sum(weights_map.values())
             portfolio_turnover = sum(

@@ -86,7 +86,7 @@ def run_carry_spans(df_raw, inst_code, distance_years, OUT_DIR):
     var = ewma_var_from_squared(ret_near.pow(2), ALPHA)
     ann_std = np.sqrt(var) * np.sqrt(TRADING_DAYS)
 
-    price_diff = far - near
+    price_diff = near - far  # Carver: held - later contract (contango -> short); see carry.py
     net_expected = price_diff / float(distance_years)
     raw_carry = (net_expected / ann_std.replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
 
