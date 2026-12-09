@@ -22,11 +22,14 @@ def show_pdm_history(pdm_weekly: pd.DataFrame) -> None:
 
 
 def run():
-    st.title("PDM")
+    st.title("PDM (view)")
     show_source_paths(["steps/pdm_dynamic.py :: pdm_and_weights()", "steps/p3_pdm.py :: pdm_main()"])
     input_folder = os.path.join('DATA', 'input_instruments')
 
     show_active_instruments()
+    st.info("For viewing only - no need to run this before Position Sizing, which calculates the "
+            "point-in-time PDM and weights itself every time it runs. Use this page to inspect the PDM "
+            "history, the active instruments and the correlation matrices.")
     show_step_explanation(
         "Portfolio Diversification Multiplier = `1 / sqrt(wᵀCw)`, where `w` are the instrument weights "
         "and `C` is the correlation matrix of weekly % price changes across the active instruments above, "
@@ -65,7 +68,7 @@ def run():
         st.session_state.pdm_started = True
 
     if not st.session_state.pdm_started:
-        st.info("Press Run PDM to calculate the portfolio diversification multiplier.")
+        st.info("Press Run PDM to view the portfolio diversification multiplier.")
         return
 
     if not os.path.exists(INPUT_MAIN_CSV):

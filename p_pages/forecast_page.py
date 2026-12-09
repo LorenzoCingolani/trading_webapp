@@ -40,7 +40,7 @@ def run():
         st.success("Position Sizing already generated. Use Run Position Sizing Again to rerun.")
         results = st.session_state.forecast_results
         if results:
-            st.write("PDM calculated successfully. its value is:", results.get("PDM"))
+            st.write("Point-in-time PDM, latest week:", results.get("PDM"))
             st.write("Order file saved to:", results.get("output_path"))
             if results.get("order_head") is not None:
                 st.dataframe(results["order_head"])

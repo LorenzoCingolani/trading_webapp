@@ -105,7 +105,7 @@ PAGES = [
     ("Settings", settings_page),
     ("Strategy Analysis", main_analysis_page),
     ("Combined Forecast", validation_page),
-    ("PDM", pdm_page),
+    ("PDM (view)", pdm_page),
     ("Position Sizing", forecast_page),
     ("Performance Metrics", sharpe_ratio_page),
 ]
