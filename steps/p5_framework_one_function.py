@@ -6,6 +6,7 @@ import streamlit as st
 
 from steps.volatility import simple_price_volatility
 from steps.fx_utils import to_usd, DIRECT_QUOTE
+from steps.pdm_dynamic import to_daily
 
 
 def _first_number(data: pd.DataFrame, col: str) -> float:
@@ -35,13 +36,19 @@ def framework_main(
     fm: dict,
     combinedForcastFolderPath: str,
     csv_dictionary: dict,
-    PDM: pd.Series,
+    PDM,
     date_format: str,
     aum: float,
     is_markov: bool = False,
     std_dev_days: int = 20,
     buffer_size: float = BUFFER_SIZE,
+    instrument_weights: pd.DataFrame = None,
 ) -> pd.DataFrame:
+    """PDM: one number for every day (the old behaviour), or a Series by date - e.g. the weekly
+    point-in-time PDM from steps/pdm_dynamic.py, applied from each date onwards.
+    instrument_weights: None = fm['INSTRUMENT_WEIGHTS'] on every day (the old behaviour), or a
+    DataFrame by date x instrument (pdm_dynamic.active_weights), applied the same way; instruments
+    missing from it get weight 0."""
     def get_col_data(data: pd.DataFrame, col_name: str, date_col: str = 'Date', date_format: str = '%Y-%m-%d') -> pd.Series:
         if date_col not in data.columns:
             data = data.reset_index().copy()
@@ -121,6 +128,19 @@ def framework_main(
         half_spread[no_spread] = tick_sizes[no_spread] / 2
     commission = pd.Series({i: costs_by_instrument.get(i, (np.nan, 0.0))[1] for i in fm.index}, dtype=float)
 
+    # PDM and instrument weights by date (row i of these = date_list[i] below). A single PDM /
+    # fm's weights give the same number on every day, exactly as before.
+    dates = alpha_forecast_df.index
+    if isinstance(PDM, pd.Series):
+        pdm_by_date = to_daily(PDM.to_frame('PDM'), dates)['PDM'].to_numpy(dtype=float)
+    else:
+        pdm_by_date = np.full(len(dates), PDM, dtype=object)
+    if instrument_weights is None:
+        static_w = fm['INSTRUMENT_WEIGHTS']
+        weights_by_date = None
+    else:
+        weights_by_date = to_daily(instrument_weights.reindex(columns=order), dates).fillna(0.0)
+
     trades = []
     current_pos = pd.Series([0] * fm.shape[0], index=fm.index)
     alpha_current_pos = pd.Series([0] * fm.shape[0], index=fm.index)
@@ -156,11 +176,13 @@ def framework_main(
         cash_vol_tgt_daily = [aum * 0.2 / math.sqrt(256)] * len(alpha_forecast)
         vol_scalar = (aum * 0.2 / math.sqrt(256)) / ivv
         pos_contracts = vol_scalar * alpha_forecast / 10
-        optimal_pos = pd.to_numeric(pos_contracts * PDM * fm['INSTRUMENT_WEIGHTS'], errors='coerce')
+        pdm_t = pdm_by_date[idx]
+        w_t = static_w if weights_by_date is None else weights_by_date.iloc[idx]
+        optimal_pos = pd.to_numeric(pos_contracts * pdm_t * w_t, errors='coerce')
         # Buffering (see BUFFER_SIZE): zone = optimal +/- buffer_size x average position (forecast
         # +10), edges rounded; keep the current position inside the zone, else move to the nearest
         # edge. With buffer_size 0 both edges are the rounded optimal position.
-        average_pos = pd.to_numeric(vol_scalar * PDM * fm['INSTRUMENT_WEIGHTS'], errors='coerce').abs()
+        average_pos = pd.to_numeric(vol_scalar * pdm_t * w_t, errors='coerce').abs()
         buffer_lower = (optimal_pos - buffer_size * average_pos).round()
         buffer_upper = (optimal_pos + buffer_size * average_pos).round()
         target_pos = alpha_current_pos.astype(float).clip(lower=buffer_lower, upper=buffer_upper)
@@ -216,7 +238,8 @@ def framework_main(
         values = [
             alpha_forecast, px_closes, one_perc_change, block_value, price_volatility,
             cash_vol_tgt_daily, std_dev, icv, ivv, vol_scalar,
-            pos_contracts, trades_needed, optimal_pos, buffer_lower, buffer_upper, target_pos,
+            pos_contracts, trades_needed, pd.to_numeric(w_t, errors='coerce'),
+            optimal_pos, buffer_lower, buffer_upper, target_pos,
             execution_price, daily_instrument_pnls, daily_current_pnls,
             alpha_current_pos
         ]
@@ -243,6 +266,7 @@ def framework_main(
         'cash_vol_daily', 'std_dev', 'icv', 'ivv', 'vol_scalar',
         'markov_subsystem_position' if is_markov else 'alpha_subsystem_position',
         'markov_trades_needed' if is_markov else 'alpha_trades_needed',
+        'instrument_weight',  # the weight used that day (fixed, or rescaled over active instruments)
         'optimal_pos', 'buffer_lower', 'buffer_upper',  # unrounded optimal (x PDM x weight) and the buffer zone
         'markov_target_pos' if is_markov else 'alpha_target_pos',
         'execution_price',
@@ -280,6 +304,7 @@ def framework_main(
     trades_df['total_pnl_carried_forward'] = trades_df[carried_forward_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
     trades_df['total_pnl_today'] = trades_df['total_pnl_carried_forward'] + trades_df['total_pnl_intraday_trades']
 
+    trades_df['PDM'] = pd.to_numeric(pd.Series(pdm_by_date, index=trades_df.index), errors='coerce')
     trades_df['AUM'] = aums
     trades_df['NAV'] = navs
 

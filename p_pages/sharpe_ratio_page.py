@@ -10,6 +10,7 @@ from steps.volatility import simple_price_volatility
 from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files, show_multiplier_correlation_audit
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns, pct_returns_of, weekly_returns
+from steps.pdm_dynamic import pdm_and_weights, to_daily
 
 TRADING_DAYS = 256
 SHARPE_RESULTS_FILE = os.path.join('DATA', 'output_instruments', 'sharpe_results.json')
@@ -763,6 +764,7 @@ def run():
                 raw_df['Date'] = pd.to_datetime(raw_df['Date'], dayfirst=True, errors='coerce')
                 px_pct_map[inst_key] = pct_returns_of(raw_df).set_axis(raw_df['Date'])
             px_pct_all = pd.concat(px_pct_map.values(), axis=1, keys=px_pct_map.keys())
+            px_pct_all = px_pct_all[px_pct_all.index.notna()]
             # Correlations (PDM) need the dates every instrument shares; the return series below
             # do not - see _available_weighted_sum.
             px_pct_df = px_pct_all.dropna()
@@ -772,8 +774,12 @@ def run():
             # the raw matrix is what's shown alongside it in the details expander below.
             # Weekly correlations, same as steps/p3_pdm.py (daily ones are too low across time zones)
             weekly_corr = weekly_returns(px_pct_df).dropna().corr()
-            pdm_result = diversification_multiplier(weekly_corr, w_vec, PDM_UPPER_BOUND)
-            pdm_value = pdm_result.multiplier if pd.notna(pdm_result.multiplier) else 1.0
+            pdm_result = diversification_multiplier(weekly_corr, w_vec, PDM_UPPER_BOUND)  # full-history, reference only
+            # What the portfolio rows use: the point-in-time PDM and weights, same as Position
+            # Sizing (steps/pdm_dynamic.py) - each week only data up to that week, over the
+            # instruments trading then, weights rescaled over them.
+            pdm_weekly, weights_weekly = pdm_and_weights(px_pct_all.sort_index(), weights_map)
+            pdm_value = float(pdm_weekly['PDM'].dropna().iloc[-1])
 
             # Alpha/Beta benchmark: simply holding every instrument with the same instrument
             # weights (weighted average daily % return) - the portfolio version of the
@@ -789,7 +795,12 @@ def run():
                 [d['combined_forecast_returns'] for d in valid_portfolio_insts.values()],
                 axis=1, keys=list(valid_portfolio_insts.keys())
             )
-            portfolio_gross_returns = _available_weighted_sum(forecast_returns_df, weights_map) * pdm_value
+            forecast_returns_df = forecast_returns_df.sort_index()
+            w_daily = to_daily(weights_weekly, forecast_returns_df.index) \
+                .reindex(columns=forecast_returns_df.columns).fillna(0.0)
+            pdm_daily = to_daily(pdm_weekly[['PDM']], forecast_returns_df.index)['PDM']
+            # A holiday (no return) adds nothing that day; days before any instrument is active are NaN
+            portfolio_gross_returns = ((forecast_returns_df * w_daily).sum(axis=1, min_count=1) * pdm_daily).dropna()
 
             total_w = sum(weights_map.values())
             portfolio_turnover = sum(
@@ -825,7 +836,8 @@ def run():
                 vol_k = ret_k.std() * np.sqrt(TRADING_DAYS)
                 cost_daily[k] = (ret_k.notna() * (sc_t * vol_k / TRADING_DAYS)).where(ret_k.notna())
             cost_df = pd.concat(cost_daily.values(), axis=1, keys=list(cost_daily.keys()))
-            portfolio_cost_returns = (_available_weighted_sum(cost_df, weights_map) * pdm_value) \
+            cost_df = cost_df.reindex(forecast_returns_df.index)
+            portfolio_cost_returns = ((cost_df * w_daily).sum(axis=1) * pdm_daily) \
                 .reindex(portfolio_gross_returns.index).fillna(0.0)
             row_gross['Sharpe Ratio (Net)'] = _sharpe(portfolio_gross_returns - portfolio_cost_returns)
             row_gross['Cost %'] = float(portfolio_cost_returns.mean() * TRADING_DAYS)
@@ -847,11 +859,14 @@ def run():
                 for d in valid_portfolio_insts.values()
             }
             with st.expander("Overall Portfolio $ simulation details (PDM, AUM)", expanded=False):
-                st.write(f"PDM used: {pdm_value:.4f}")
-                show_multiplier_correlation_audit(pdm_result, title="PDM")
+                st.write(f"Point-in-time PDM, latest week: {pdm_value:.4f} (changes week by week - "
+                         f"full-history reference: {pdm_result.multiplier:.4f})")
+                show_multiplier_correlation_audit(pdm_result, title="PDM (full history, reference)")
+                full_names = {k: d['full_inst'] for k, d in valid_portfolio_insts.items()}
                 order_df = framework_main(
                     fm_dict, os.path.join('DATA', 'combinedForecast'), raw_csvs_dictionary,
-                    pdm_value, '%d/%m/%Y', 10_000_000, is_markov=False
+                    pdm_weekly['PDM'], '%d/%m/%Y', 10_000_000, is_markov=False,
+                    instrument_weights=weights_weekly.rename(columns=full_names)
                 )
                 st.dataframe(order_df[['AUM', 'total_pnl_today']])
 

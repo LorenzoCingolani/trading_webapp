@@ -11,7 +11,10 @@ from steps.p5_framework_one_function import framework_main
 from test_framework_instrument_order import INSTRUMENTS, _make_inputs  # same tests/ folder
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'chapters'))
-from chapter8 import apply_buffer  # noqa: E402  (Carver's code imports its siblings by bare name)
+try:
+    from chapter8 import apply_buffer  # Carver's code imports its siblings by bare name
+except ImportError:  # chapters/ (third-party) not present: skip only the comparison with Carver
+    apply_buffer = None
 
 
 def _run(tmp_path, buffer_size):
@@ -27,6 +30,7 @@ def test_buffer_zero_trades_to_rounded_optimal(tmp_path):
         np.testing.assert_array_equal(out[f'{name}_alpha_target_pos'].astype(float), expected, err_msg=name)
 
 
+@pytest.mark.skipif(apply_buffer is None, reason="chapters/ (Carver's afts_code) not present")
 def test_buffer_matches_carver_apply_buffer(tmp_path):
     out = _run(tmp_path, 0.10)
     for name in INSTRUMENTS:

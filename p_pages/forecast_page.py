@@ -2,21 +2,26 @@ import streamlit as st
 import os
 import pandas as pd
 from steps.p5_framework_one_function import framework_main, BUFFER_SIZE
-from steps.p3_pdm import pdm_main
+from steps.pdm_dynamic import pdm_and_weights, daily_returns_from_inputs, save_history
+from p_pages.pdm_page import show_pdm_history
 from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
 
 def run():
     st.title("Position Sizing")
     show_source_paths([
         "steps/p5_framework_one_function.py :: framework_main()",
-        "steps/p3_pdm.py :: pdm_main()",
+        "steps/pdm_dynamic.py :: pdm_and_weights()",
     ])
 
     show_active_instruments()
     show_step_explanation(
         "For each active instrument: sizes a target position from its combined forecast, scaled to a "
         "20% annualized volatility target on the portfolio AUM ($10,000,000 by default), then multiplies "
-        "by the Portfolio Diversification Multiplier (PDM, see the PDM tab) and the instrument's weight. "
+        "by the Portfolio Diversification Multiplier (PDM) and the instrument's weight - both point in "
+        "time: each week the PDM uses only the weekly returns up to that week, over the instruments "
+        "trading then (at least 26 weeks of data), and their weights are rescaled to sum to 1, so "
+        "instruments that don't exist yet don't hold weight. Saved weekly to "
+        "`DATA/order_folder/PDM_history.csv`. "
         f"Buffering (Carver): no trade while the current position is within ±{BUFFER_SIZE:.0%} of the "
         "average position (the position at a forecast of +10) around that optimal position; outside it, "
         "trade only to the nearest edge (columns `optimal_pos`, `buffer_lower`, `buffer_upper`). "
@@ -104,15 +109,27 @@ def run():
                 csvs_dictionary[instrument_name] = df
 
     aum = 10_000_000
-    PDM = pdm_main(control, csvs_dictionary)
-    if pd.isna(PDM):
-        st.error("Stopped: PDM could not be calculated, so no positions or orders were generated.")
+    date_format = "%d/%m/%Y"
+    base_weights = {inst: control[inst].get('INSTRUMENT_WEIGHTS') for inst in csvs_dictionary}
+    no_weight = [inst for inst, w in base_weights.items() if w is None or pd.isna(w)]
+    if no_weight:
+        st.error("Stopped: no instrument weight for " + ", ".join(no_weight) +
+                 ". Set weights on the Settings tab and save.")
         return
 
-    st.write("PDM calculated successfully. its value is:", PDM)
-    date_format = "%d/%m/%Y"
+    # Point-in-time PDM and weights (steps/pdm_dynamic.py): each week only the data up to that
+    # week, over the instruments trading then, weights rescaled over them. Replaces the single
+    # full-history PDM with fixed weights, which used future data.
+    pdm_weekly, weights_weekly = pdm_and_weights(daily_returns_from_inputs(csvs_dictionary, date_format), base_weights)
+    if pdm_weekly['PDM'].dropna().empty:
+        st.error("Stopped: PDM could not be calculated, so no positions or orders were generated.")
+        return
+    save_history(pdm_weekly, weights_weekly, os.path.join('DATA', 'order_folder'))
+    show_pdm_history(pdm_weekly)
+    PDM = float(pdm_weekly['PDM'].dropna().iloc[-1])
 
-    order_file = framework_main(control, forecast_folder, csvs_dictionary, PDM, date_format, aum, is_markov=False)
+    order_file = framework_main(control, forecast_folder, csvs_dictionary, pdm_weekly['PDM'], date_format, aum,
+                                is_markov=False, instrument_weights=weights_weekly)
     order_file.to_csv(output_path)
 
     st.success("Forecasting and order file generated!")
