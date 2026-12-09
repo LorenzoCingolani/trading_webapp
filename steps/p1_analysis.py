@@ -17,6 +17,7 @@ from steps.volatility import simple_price_volatility
 from steps.pipeline_info import show_multiplier_correlation_audit
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns, pct_returns_of
+from steps.forecast_scalars import parse_dates, pooled_scalar
 
 TRADING_DAYS = 256
 EWMA_NORM_RULES = {2: 12.1, 4: 8.53, 8: 5.95, 16: 4.1, 32: 2.79, 64: 1.91}
@@ -212,6 +213,51 @@ def _compute_ewma_norm(
     return df
 
 
+# Forecast scalars estimated from our own data, pooled across instruments and point in time
+# (steps/forecast_scalars.py), instead of the fixed table values - those left average |forecast| at
+# ~7.5 instead of 10 (2026-12-09). False = the fixed scalars, as before.
+POOLED_FORECAST_SCALARS = True
+
+
+def _pooled_forecast_scalars(instrument_items, framework_dict, speeds, run_ewma=True, run_carry=True):
+    """({speed: scalar Series by date}, carry scalar Series by date) from every instrument's raw
+    forecasts; also saved to DATA/output_instruments/ewma_diagnostics/pooled_forecast_scalars.csv."""
+    raw_ewma = {s: {} for s in speeds}
+    raw_c = {}
+    skip_carry = instruments_without_carry()
+    for name, data in instrument_items:
+        if name not in framework_dict:
+            continue
+        try:
+            dates = parse_dates(data['Date'])
+            if run_ewma:
+                px = pd.to_numeric(data['PX_CLOSE_1D'], errors='coerce')
+                for s in speeds:
+                    raw_ewma[s][name] = pd.Series(ewma.raw_forecast(px, s).to_numpy(), index=dates)
+            if run_carry and name not in skip_carry and 'far' in data.columns and 'near' in data.columns:
+                raw_c[name] = pd.Series(carry.raw_carry(data).to_numpy(), index=dates)
+        except Exception as ex:
+            st.warning(f"Forecast scalars: skipping {name} ({ex})")
+    ewma_scalars = {s: pooled_scalar(raw_ewma[s], ewma.FORECAST_SCALARS[s], ewma.scalar_warmup(s))
+                    for s in speeds} if run_ewma else None
+    carry_scalar = pooled_scalar(raw_c, carry.CARRY_FORECAST_SCALAR, carry.CARRY_SCALAR_WARMUP) \
+        if run_carry and raw_c else None
+
+    table = {f'EWMA{s:03d}': v for s, v in (ewma_scalars or {}).items()}
+    if carry_scalar is not None:
+        table['CARRY'] = carry_scalar
+    if table:
+        diag = os.path.join('DATA', 'output_instruments', 'ewma_diagnostics')
+        os.makedirs(diag, exist_ok=True)
+        frame = pd.DataFrame(table).rename_axis('Date')
+        frame.to_csv(os.path.join(diag, 'pooled_forecast_scalars.csv'))
+        st.subheader("Forecast scalars (pooled across instruments, point in time)")
+        st.caption("10 / average |raw forecast| over all instruments up to each date. Latest values; "
+                   "the full history is in DATA/output_instruments/ewma_diagnostics/pooled_forecast_scalars.csv.")
+        st.dataframe(frame.ffill().iloc[[-1]].round(3))
+    return ewma_scalars, carry_scalar
+
+
 def main_analysis(
                   framework_dict: Dict[str, Dict[str, float]],
                   csvs_dictionary: Dict[str, pd.DataFrame],
@@ -247,6 +293,12 @@ def main_analysis(
 
     analysis_start = time.time()
     instrument_items = list(csvs_dictionary.items())
+
+    ewma_scalars, carry_scalar = (None, None)
+    if POOLED_FORECAST_SCALARS:
+        ewma_scalars, carry_scalar = _pooled_forecast_scalars(
+            instrument_items, framework_dict, MAParam,
+            run_ewma='ewma' in ModelsList, run_carry='carry' in ModelsList)
     total_instruments = len(instrument_items)
     progress_bar = st.progress(0.0)
     progress_status = st.empty()
@@ -289,7 +341,8 @@ def main_analysis(
             st.info('Running EWMA Strategy')
             try:
                 _ewma_summary, passed_ewma = ewma.calc(
-                    Inst_name, data, MAParam, Standard_Cost, exchange_rate, point_value, quote_convention
+                    Inst_name, data, MAParam, Standard_Cost, exchange_rate, point_value, quote_convention,
+                    forecast_scalars=ewma_scalars,
                 )
                 for _fast, info in passed_ewma.items():
                     res = StrategyResult(
@@ -355,7 +408,7 @@ def main_analysis(
         if carry_enabled:
             st.info('Running Carry Strategy')
             res = carry.calc(Inst_name, data, exchange_rate, point_value, standard_cost=Standard_Cost,
-                              quote_convention=quote_convention)
+                              quote_convention=quote_convention, forecast_scalar=carry_scalar)
             StrategyName.append(res.name)
             ReturnSeriesList.append(res.daily_forecast_pct_return)
             AvgCapForecastList.append(res.avg_abs_val_capped_forecast)

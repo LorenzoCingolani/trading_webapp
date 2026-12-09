@@ -10,6 +10,7 @@ from steps.volatility import simple_price_volatility
 from steps.pipeline_info import show_multiplier_correlation_audit
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns
+from steps.forecast_scalars import parse_dates, scalar_on
 
 FORECAST_SCALARS = {2: 10.6, 4: 7.5, 8: 5.3, 16: 3.75, 32: 2.65, 64: 1.87}
 # Speeds Strategy Analysis runs. 2/8 dropped 2026-12-03: over the 49-year Norgate history it lost
@@ -77,8 +78,30 @@ def _calc_turnover(capped_forecast, px, st_dev, point_value, exchange_rate,
     }
 
 
+def forecast_variance(px: pd.Series) -> pd.Series:
+    """EWMA (36-day) variance of daily price changes; its square root is the forecast normaliser."""
+    return (px.diff() ** 2).ewm(alpha=2.0 / (STDEV_LOOKBACK + 1), adjust=False).mean()
+
+
+def forecast_std_dev(px: pd.Series) -> pd.Series:
+    return np.sqrt(forecast_variance(px))
+
+
+def raw_forecast(px: pd.Series, ewma_fast: int) -> pd.Series:
+    """Vol-adjusted crossover (fast - slow EWMA) / forecast_std_dev - the forecast before its
+    scalar. Same numbers calc() uses; steps/forecast_scalars.py pools these across instruments."""
+    px = pd.to_numeric(px, errors='coerce')
+    raw_cross = px.ewm(span=ewma_fast, adjust=False).mean() - px.ewm(span=ewma_fast * 4, adjust=False).mean()
+    return raw_cross / forecast_std_dev(px).replace(0.0, np.nan)
+
+
+def scalar_warmup(ewma_fast: int) -> int:
+    """Raw values per instrument left out of the pooled scalar: the slow EWMA starts flat."""
+    return max(4 * ewma_fast, 64)
+
+
 def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value=50,
-         quote_convention=DIRECT_QUOTE):
+         quote_convention=DIRECT_QUOTE, forecast_scalars: dict = None):
     """
     Fast/slow EWMA price crossover, one span per entry in MAParam - fully vectorized
     (pandas .ewm()), unlike the row-by-row version this replaced.
@@ -90,6 +113,10 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
 
     Returns (summary_df, passed) where passed is {fast: {name, cum_series, avg_abs_val_capped_forecast}}
     for the speeds that passed the cost filter.
+
+    forecast_scalars: None = the fixed FORECAST_SCALARS (the old behaviour), or {fast: scalar
+    Series by date} from steps/forecast_scalars.pooled_scalar (point in time, pooled across
+    instruments), applied by date.
     """
     data = data.copy()
     data['exchange_rate'] = exchange_rate
@@ -107,9 +134,9 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
     # seeds correctly at the first real day-over-day return, matching a manual/spreadsheet calc.
     returns = px.diff()
 
-    stdev_decay_alpha = 2.0 / (STDEV_LOOKBACK + 1)
-    variance = (returns ** 2).ewm(alpha=stdev_decay_alpha, adjust=False).mean()
+    variance = forecast_variance(px)
     std_dev = np.sqrt(variance)
+    dates = parse_dates(data['Date']) if 'Date' in data.columns else None
     # Sizing (turnover/position-sizing) uses the simple price volatility calculated in code (std
     # of the last 20 daily price changes, steps/volatility.py) - never the input file's 'st_dev'.
     # std_dev above is only the forecast normaliser (EWMA) and is unchanged.
@@ -130,7 +157,10 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
         if ewma_fast not in FORECAST_SCALARS:
             raise ValueError(f"Invalid value for ewma_fast: {ewma_fast}")
         ewma_slow = ewma_fast * 4
-        forecast_scalar = FORECAST_SCALARS[ewma_fast]
+        if forecast_scalars is not None and dates is not None and ewma_fast in forecast_scalars:
+            forecast_scalar = scalar_on(dates, forecast_scalars[ewma_fast], FORECAST_SCALARS[ewma_fast])
+        else:
+            forecast_scalar = FORECAST_SCALARS[ewma_fast]
 
         ema_fast = px.ewm(span=ewma_fast, adjust=False).mean()
         ema_slow = px.ewm(span=ewma_slow, adjust=False).mean()
@@ -176,7 +206,7 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
         summary_rows.append({
             "Speed (fast/slow)": f"{ewma_fast}/{ewma_slow}",
             "Status": "Good_trade" if is_good else "Expensive_discard",
-            "Scalar": forecast_scalar,
+            "Scalar": float(np.ravel(forecast_scalar)[-1]),  # latest, when it changes by date
             "Turnover": turnover,
             "Max Payable": max_payable,
             "Std Cost": standard_cost,

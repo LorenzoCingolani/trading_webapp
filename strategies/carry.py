@@ -38,7 +38,12 @@ def _running_sum_from_row1(values):
 
 
 def calc(Inst_name,data, exchange_rate=1.0, point_value=50, standard_cost=0.0,
-          quote_convention=DIRECT_QUOTE):
+          quote_convention=DIRECT_QUOTE, forecast_scalar=None):
+    """forecast_scalar: None = fixed 30 (the old behaviour), or a Series by date (point-in-time
+    pooled scalar from steps/forecast_scalars.py), applied by date."""
+    if forecast_scalar is not None:
+        from steps.forecast_scalars import parse_dates, scalar_on
+        forecast_scalar = scalar_on(parse_dates(data['Date']), forecast_scalar, CARRY_FORECAST_SCALAR)
 
     #data=pd.read_csv(filename)
 
@@ -47,9 +52,9 @@ def calc(Inst_name,data, exchange_rate=1.0, point_value=50, standard_cost=0.0,
     data['point_value'] = point_value
 
     if ('investing_rate' in data.columns) and ('funding_rate' in data.columns):
-        hout = carry_foreign(data, standard_cost)
+        hout = carry_foreign(data, standard_cost)  # (no pooled scalar: not used by any input file)
     elif 'far' in data.columns:
-        hout = carry_commodity(data, standard_cost)
+        hout = carry_commodity(data, standard_cost, forecast_scalar)
     else:
         raise NameError(
             'Input file should include eith the column "far" or the columns '+
@@ -210,7 +215,21 @@ def roll_distance(data):
     return DEFAULT_ROLL_DISTANCE_YEARS
 
 
-def carry_commodity(data, standard_cost=0.0):
+CARRY_FORECAST_SCALAR = 30.0
+CARRY_SCALAR_WARMUP = 64  # raw values per instrument left out of the pooled scalar (vol warm-up)
+
+
+def raw_carry(data) -> pd.Series:
+    """Raw carry forecast (before its scalar) for a near/far input file, without modifying `data` -
+    the same numbers carry_commodity() uses. steps/forecast_scalars.py pools these."""
+    d = data.copy()
+    _add_raw_carry_columns(d)
+    return d['raw_carry']
+
+
+def carry_commodity(data, standard_cost=0.0, forecast_scalar=None):
+    """forecast_scalar: None = the fixed CARRY_FORECAST_SCALAR (the old behaviour), or an array
+    with one scalar per row (point-in-time pooled scalar, steps/forecast_scalars.py)."""
 
     ### create output
     hout=CARRYout()
@@ -220,6 +239,21 @@ def carry_commodity(data, standard_cost=0.0):
     hout.far=np.array(data['far'])
     hout.TH.start_date=data.Date[0]
 
+    _add_raw_carry_columns(data)
+
+    if forecast_scalar is None:
+        forecast_scalar = CARRY_FORECAST_SCALAR
+    data['forecast_scalar']=forecast_scalar
+
+    data['forecast']= data['forecast_scalar']*data['raw_carry']
+    data['capped_forecast']=data['forecast'].clip(-20,+20)
+    forecast_scalar = float(np.ravel(forecast_scalar)[-1])  # latest, for the summary
+
+    avg_abs_val_capped_forecast_carry = abs(data['capped_forecast']).mean()
+    return _carry_commodity_rest(data, hout, forecast_scalar, avg_abs_val_capped_forecast_carry, standard_cost)
+
+
+def _add_raw_carry_columns(data) -> None:
     data['stdev_lookback']=36
     stdev_lookback= data['stdev_lookback']
     data['stdev_decay']=2/(stdev_lookback+1)
@@ -262,17 +296,9 @@ def carry_commodity(data, standard_cost=0.0):
     data['stdev']=data['variance']**.5
     data['stdev_yearly']=data['stdev']*16 
     data['raw_carry']=data['net_exp_ret']/data['stdev_yearly']
-    
-    forecast_scalar=30.
-    avg_abs_val_raw_curry = abs(data['raw_carry']).mean()
-    #forecast_scalar = 10. / avg_abs_val_raw_curry
-    data['forecast_scalar']=forecast_scalar
 
-    data['forecast']= data['forecast_scalar']*data['raw_carry']
-    data['capped_forecast']=data['forecast'].clip(-20,+20)
 
-    avg_abs_val_capped_forecast_carry = abs(data['capped_forecast']).mean()
-
+def _carry_commodity_rest(data, hout, forecast_scalar, avg_abs_val_capped_forecast_carry, standard_cost):
 
     # near_pct_change: the daily % return of the held position, saved as its own column for
     # validation. Files with current_price (back-adjusted, from tools/merge_near_far.py): adjusted
