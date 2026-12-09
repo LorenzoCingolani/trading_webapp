@@ -41,6 +41,25 @@ FDM_CAP = 2.5
 # I only see part of it" discussion: without this, EWMA was diluting Carry's weight 7x over.
 _EWMA_SPEED_RE = re.compile(r'^EWMA\d{3}$')
 
+# Weight of each rule in the combined forecast. Renormalised over the rules an instrument actually
+# has, so instruments without carry stay at 100% EWMA. A rule not listed here gets the average
+# weight of the listed rules it is combined with.
+# 50/50 (2026-12-09): walk-forward with annual forecast scalars. 60/40 (Carver's trend tilt) was
+# worse in 17 of 20 years 2000-2019. 40/60 was better 2000-2019 (Sharpe +0.10, bootstrap 95%
+# [+0.04, +0.16]), but in 2020-2024 the gain faded to +0.04 (95% [-0.09, +0.17]), so equal weights.
+STRATEGY_WEIGHTS = {'EWMA_combined': 0.5, 'CARRY': 0.5}
+
+
+def model_weights(model_names: list[str], strategy_weights: dict | None = None) -> np.ndarray:
+    """Weights for `model_names` (summing to 1) from STRATEGY_WEIGHTS."""
+    table = STRATEGY_WEIGHTS if strategy_weights is None else strategy_weights
+    known = [table[m] for m in model_names if m in table]
+    fill = float(np.mean(known)) if known else 1.0
+    raw = np.array([table.get(m, fill) for m in model_names], dtype=float)
+    if raw.sum() <= 0:
+        return np.ones(len(model_names)) / len(model_names)
+    return raw / raw.sum()
+
 
 def load_commodity_data(commodity: str, CsvFolder: str) -> dict:
     all_output_files = os.listdir(CsvFolder)
@@ -192,11 +211,8 @@ def validation_main(inst_names: list[str],
         st.write(f"Number of models found: {NModels}")
         st.write(f"Model names: {list(commodity_data.keys())}")
 
-        try:
-            Weights = np.ones(NModels) / NModels
-        except ZeroDivisionError:
-            st.error(f"ZeroDivisionError: No models for {PrCode}")
-            continue
+        Weights = model_weights(list(commodity_data.keys()))
+        st.write("Rule weights: " + ", ".join(f"{k} {w:.0%}" for k, w in zip(commodity_data, Weights)))
 
         model1 = list(commodity_data.values())[0]
         start_date = (
