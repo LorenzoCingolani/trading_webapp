@@ -124,6 +124,23 @@ def show_strategy_explanations(selected_strategies) -> None:
                 st.markdown(f"**{key}** - {explanations[key]}")
 
 
+def run_button(state: str, label: str, run_key: str, rerun_key: str) -> None:
+    """The page's run button, drawn at the top (right under the title) instead of after the
+    explanations/results. Before a run: 'Run <label>' (sets <state>_started). After it: 'Run <label>
+    Again' (clears <state>_started/_done/_results and reruns). Also creates those session keys."""
+    for suffix, default in (('_started', False), ('_done', False), ('_results', {})):
+        if state + suffix not in st.session_state:
+            st.session_state[state + suffix] = default
+    if st.session_state[state + '_done']:
+        if st.button(f"Run {label} Again", key=rerun_key):
+            st.session_state[state + '_started'] = False
+            st.session_state[state + '_done'] = False
+            st.session_state[state + '_results'] = {}
+            st.rerun()
+    elif st.button(f"Run {label}", key=run_key, type="primary"):
+        st.session_state[state + '_started'] = True
+
+
 def show_step_explanation(text: str) -> None:
     with st.expander("What this step computes", expanded=False):
         st.markdown(text)

@@ -5,7 +5,7 @@ import numpy as np
 from steps.p1_analysis import main_analysis
 from steps.app_settings import get_setting, set_settings
 from steps.volatility import simple_price_volatility
-from steps.pipeline_info import show_active_instruments, show_strategy_explanations, show_source_paths, strategy_source_paths, show_generated_files
+from steps.pipeline_info import run_button, show_active_instruments, show_strategy_explanations, show_source_paths, strategy_source_paths, show_generated_files
 import shutil
 import stat
 import time
@@ -59,16 +59,10 @@ def _calc_standard_cost(df: pd.DataFrame, point_value: float) -> float:
 
 def run():
     st.title("Strategy Analysis")
+    run_button('main_analysis', 'Strategy Analysis', run_key="run_lysis", rerun_key="rerun_lysis")
     show_source_paths(["steps/p1_analysis.py :: main_analysis()"])
 
     show_active_instruments()
-
-    if 'main_analysis_started' not in st.session_state:
-        st.session_state.main_analysis_started = False
-    if 'main_analysis_done' not in st.session_state:
-        st.session_state.main_analysis_done = False
-    if 'main_analysis_results' not in st.session_state:
-        st.session_state.main_analysis_results = {}
 
     if st.session_state.main_analysis_done:
         st.success("Strategy Analysis already completed. Use Run Strategy Analysis Again to rerun.")
@@ -82,11 +76,6 @@ def run():
                 st.dataframe(sample['head'])
             st.write(results.get("summary", ""))
         show_generated_files(os.path.join('DATA', 'output_instruments'), heading="Generated files (Strategy Analysis)")
-        if st.button("Run Strategy Analysis Again", key="rerun_lysis"):
-            st.session_state.main_analysis_started = False
-            st.session_state.main_analysis_done = False
-            st.session_state.main_analysis_results = {}
-            st.rerun()
         return
 
     st.subheader("Strategies to run")
@@ -141,16 +130,15 @@ def run():
 
     if not selected_strategies:
         st.warning("Select at least one strategy before running analysis.")
+        # don't keep a press made with nothing selected - ticking a box would then start the run
+        st.session_state.main_analysis_started = False
         return
 
     if run_breakout:
         st.warning("Breakout is selectable, but this page currently only writes EWMA, Carry, and EWMA Norm output files.")
 
-    if st.button("Run Strategy Analysis", key="run_lysis", type="primary"):
-        st.session_state.main_analysis_started = True
-
     if not st.session_state.main_analysis_started:
-        st.info("Press Run Strategy Analysis to start the analysis.")
+        st.info("Choose the strategies above, then press Run Strategy Analysis at the top of the page.")
         return
 
     st.write(f"Running analysis on all input instruments with: {', '.join(selected_strategies)}")

@@ -7,7 +7,7 @@ import numpy as np
 
 from steps.multiplier_utils import diversification_multiplier
 from steps.volatility import simple_price_volatility
-from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files, show_multiplier_correlation_audit
+from steps.pipeline_info import run_button, show_active_instruments, show_step_explanation, show_source_paths, show_generated_files, show_multiplier_correlation_audit
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns, pct_returns_of, weekly_returns
 from steps.pdm_dynamic import pdm_and_weights, to_daily
@@ -448,6 +448,8 @@ def calculate_sharpe_forecast_returns(csvs_dictionary):
 
 def run():
     st.title("Performance Metrics")
+    run_button('sharpe', 'Performance Metrics', run_key="run_sharpe", rerun_key="rerun_sharpe")
+    top_downloads = st.container()  # download buttons go here, under the run button, once results exist
     st.write("This page calculates the Sharpe ratio for the 'forecast*returns' column in each instrument's dataframe Each Strategy.")
     show_source_paths(["p_pages/sharpe_ratio_page.py :: run() (computed inline, no separate steps/ module)"])
 
@@ -459,16 +461,18 @@ def run():
         "weights per instrument to see a blended Sharpe ratio."
     )
 
-    if 'sharpe_started' not in st.session_state:
-        st.session_state.sharpe_started = False
-    if 'sharpe_done' not in st.session_state:
-        st.session_state.sharpe_done = False
-    if 'sharpe_results' not in st.session_state:
-        st.session_state.sharpe_results = {}
-
     if st.session_state.sharpe_done:
         st.success("Performance Metrics already completed. Use Run Performance Metrics Again to rerun.")
         results = st.session_state.sharpe_results
+        if os.path.exists(SHARPE_RESULTS_XLSX_FILE):
+            with open(SHARPE_RESULTS_XLSX_FILE, 'rb') as fh:
+                top_downloads.download_button("Download Excel (one sheet per instrument)", fh.read(),
+                                              file_name='performance_metrics_instrument.xlsx',
+                                              mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        if os.path.exists(SHARPE_RESULTS_CSV_FILE):
+            with open(SHARPE_RESULTS_CSV_FILE, 'rb') as fh:
+                top_downloads.download_button("Download Sharpe Ratios CSV", fh.read(),
+                                              file_name='sharpe_ratios_forecast_returns.csv', mime='text/csv')
         if results:
             st.subheader("Sharpe ratios")
             done_df = pd.DataFrame(results.get("sharpes_df", []))
@@ -477,24 +481,11 @@ def run():
                 for tab, table in zip(st.tabs(list(tables)), tables.values()):
                     with tab:
                         st.table(table.style.format(precision=4, na_rep="No data"))
-            if os.path.exists(SHARPE_RESULTS_XLSX_FILE):
-                with open(SHARPE_RESULTS_XLSX_FILE, 'rb') as fh:
-                    st.download_button("Download Excel (one sheet per instrument)", fh.read(),
-                                       file_name='performance_metrics_instrument.xlsx',
-                                       mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
             if results.get("portfolio_perf") is not None:
                 show_portfolio_performance(results["portfolio_perf"])
             st.write(f"Saved results to {SHARPE_RESULTS_XLSX_FILE} (one sheet per instrument) and {SHARPE_RESULTS_CSV_FILE}")
         show_generated_files([SHARPE_RESULTS_FILE, SHARPE_RESULTS_CSV_FILE, SHARPE_RESULTS_XLSX_FILE], heading="Generated files (Performance Metrics)")
-        if st.button("Run Performance Metrics Again", key="rerun_sharpe"):
-            st.session_state.sharpe_started = False
-            st.session_state.sharpe_done = False
-            st.session_state.sharpe_results = {}
-            st.rerun()
         return
-
-    if st.button("Run Performance Metrics", key="run_sharpe", type="primary"):
-        st.session_state.sharpe_started = True
 
     if not st.session_state.sharpe_started:
         st.info("Press Run Performance Metrics to calculate ratios and compare strategy versions.")
@@ -992,9 +983,9 @@ def run():
             st.warning(xlsx_error)
         elif os.path.exists(SHARPE_RESULTS_XLSX_FILE):
             with open(SHARPE_RESULTS_XLSX_FILE, 'rb') as fh:
-                st.download_button("Download Excel (one sheet per instrument)", fh.read(),
-                                   file_name='performance_metrics_instrument.xlsx',
-                                   mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                top_downloads.download_button("Download Excel (one sheet per instrument)", fh.read(),
+                                              file_name='performance_metrics_instrument.xlsx',
+                                              mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     else:
         st.write("No strategy output files found.")
 
@@ -1073,7 +1064,7 @@ def run():
                 cumulative = daily.fillna(0.0).cumsum()
                 st.line_chart(pd.Series(cumulative.values, index=chart_dates) if chart_dates is not None else cumulative)
 
-    st.download_button(
+    top_downloads.download_button(
         label="Download Sharpe Ratios CSV",
         data=sharpes_df.to_csv(index=False).encode('utf-8'),
         file_name='sharpe_ratios_forecast_returns.csv',

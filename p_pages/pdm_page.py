@@ -3,7 +3,7 @@ import os
 import pandas as pd
 from steps.p3_pdm import pdm_main, PDM_UPPER_BOUND
 from steps.pdm_dynamic import pdm_and_weights, daily_returns_from_inputs, MIN_WEEKS
-from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
+from steps.pipeline_info import run_button, show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
 
 PDM_OUTPUT_FILE = os.path.join('DATA', 'combinedForecast', 'PDM_portfolio.h5')
 
@@ -23,6 +23,7 @@ def show_pdm_history(pdm_weekly: pd.DataFrame) -> None:
 
 def run():
     st.title("PDM (view)")
+    run_button('pdm', 'PDM', run_key="run_pdm", rerun_key="rerun_pdm")
     show_source_paths(["steps/pdm_dynamic.py :: pdm_and_weights()", "steps/p3_pdm.py :: pdm_main()"])
     input_folder = os.path.join('DATA', 'input_instruments')
 
@@ -41,13 +42,6 @@ def run():
         "set weights for all active instruments on the Settings tab first."
     )
 
-    if 'pdm_started' not in st.session_state:
-        st.session_state.pdm_started = False
-    if 'pdm_done' not in st.session_state:
-        st.session_state.pdm_done = False
-    if 'pdm_results' not in st.session_state:
-        st.session_state.pdm_results = {}
-
     if st.session_state.pdm_done:
         st.success("PDM already calculated. Use Run PDM Again to rerun.")
         results = st.session_state.pdm_results
@@ -57,15 +51,7 @@ def run():
                 show_pdm_history(results["pdm_weekly"])
             st.metric("Full-history PDM (reference)", f"{results.get('pdm_result', 0):.4f}")
         show_generated_files([PDM_OUTPUT_FILE], heading="Generated files (PDM)")
-        if st.button("Run PDM Again", key="rerun_pdm"):
-            st.session_state.pdm_started = False
-            st.session_state.pdm_done = False
-            st.session_state.pdm_results = {}
-            st.rerun()
         return
-
-    if st.button("Run PDM", key="run_pdm", type="primary"):
-        st.session_state.pdm_started = True
 
     if not st.session_state.pdm_started:
         st.info("Press Run PDM to view the portfolio diversification multiplier.")

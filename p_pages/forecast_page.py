@@ -4,10 +4,11 @@ import pandas as pd
 from steps.p5_framework_one_function import framework_main, BUFFER_SIZE
 from steps.pdm_dynamic import pdm_and_weights, daily_returns_from_inputs, save_history
 from p_pages.pdm_page import show_pdm_history
-from steps.pipeline_info import show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
+from steps.pipeline_info import run_button, show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
 
 def run():
     st.title("Position Sizing")
+    run_button('forecast', 'Position Sizing', run_key="run_forecast", rerun_key="rerun_forecast")
     show_source_paths([
         "steps/p5_framework_one_function.py :: framework_main()",
         "steps/pdm_dynamic.py :: pdm_and_weights()",
@@ -29,13 +30,6 @@ def run():
         "orders CSV to `DATA/order_folder/`."
     )
 
-    if 'forecast_started' not in st.session_state:
-        st.session_state.forecast_started = False
-    if 'forecast_done' not in st.session_state:
-        st.session_state.forecast_done = False
-    if 'forecast_results' not in st.session_state:
-        st.session_state.forecast_results = {}
-
     if st.session_state.forecast_done:
         st.success("Position Sizing already generated. Use Run Position Sizing Again to rerun.")
         results = st.session_state.forecast_results
@@ -45,15 +39,7 @@ def run():
             if results.get("order_head") is not None:
                 st.dataframe(results["order_head"])
         show_generated_files(os.path.join('DATA', 'order_folder'), heading="Generated files (Position Sizing/Orders)")
-        if st.button("Run Position Sizing Again", key="rerun_forecast"):
-            st.session_state.forecast_started = False
-            st.session_state.forecast_done = False
-            st.session_state.forecast_results = {}
-            st.rerun()
         return
-
-    if st.button("Run Position Sizing", key="run_forecast", type="primary"):
-        st.session_state.forecast_started = True
 
     if not st.session_state.forecast_started:
         st.info("Press Run Position Sizing to generate forecasts and order files.")
