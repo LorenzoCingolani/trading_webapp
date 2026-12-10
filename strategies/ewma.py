@@ -11,6 +11,7 @@ from steps.pipeline_info import show_multiplier_correlation_audit
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns
 from steps.forecast_scalars import parse_dates, scalar_on
+from steps import ewma_point_in_time as pit
 
 FORECAST_SCALARS = {2: 10.6, 4: 7.5, 8: 5.3, 16: 3.75, 32: 2.65, 64: 1.87}
 # Speeds Strategy Analysis runs. 2/8 dropped 2026-12-03: over the 49-year Norgate history it lost
@@ -21,6 +22,9 @@ CAP = 20.0
 FDM_CAP = 2.0
 TRADING_DAYS = 256
 STDEV_LOOKBACK = 36
+# Cost filter and speed-combining multiplier from data up to each date (steps/ewma_point_in_time.py,
+# 2026-12-09). False = the old full-history versions (one decision / one multiplier for all dates).
+POINT_IN_TIME_EWMA = True
 
 
 def _calc_turnover(capped_forecast, px, st_dev, point_value, exchange_rate,
@@ -141,6 +145,12 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
     # of the last 20 daily price changes, steps/volatility.py) - never the input file's 'st_dev'.
     # std_dev above is only the forecast normaliser (EWMA) and is unchanged.
     turnover_stdev = simple_price_volatility(px)
+    point_in_time = POINT_IN_TIME_EWMA and dates is not None and not dates.isna().all()
+    if point_in_time:
+        from steps.p5_framework_one_function import trade_costs  # same fixed costs as Position Sizing
+        half_spread, commission = trade_costs(data)
+        cost_by_date = pit.standard_cost_by_date(px, turnover_stdev, point_value, half_spread,
+                                                 commission, standard_cost)
 
     output_folder = os.path.join('DATA', 'output_instruments')
     os.makedirs(output_folder, exist_ok=True)
@@ -200,12 +210,21 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
             net_sr = np.nan
 
         max_payable = 0.13 / turnover if pd.notna(turnover) and turnover > 0 else np.nan
-        is_good = pd.notna(max_payable) and max_payable >= standard_cost
+        if point_in_time:
+            turnover_to_date = pit.expanding_turnover(turnover_calc['trades_needed'], turnover_calc['current_pos'])
+            eligible = pit.eligible_by_date(turnover_to_date, cost_by_date, dates)
+            is_good = bool(eligible.any())        # saved if it may trade on any date
+            good_now = bool(eligible.iloc[-1])
+        else:
+            is_good = good_now = pd.notna(max_payable) and max_payable >= standard_cost
+            eligible = pd.Series(is_good, index=px.index)
+            turnover_to_date = pd.Series(turnover, index=px.index)
+            cost_by_date = pd.Series(standard_cost, index=px.index)
         avg_abs_forecast = float(capped_forecast.abs().mean())
 
         summary_rows.append({
             "Speed (fast/slow)": f"{ewma_fast}/{ewma_slow}",
-            "Status": "Good_trade" if is_good else "Expensive_discard",
+            "Status": "Good_trade" if good_now else "Expensive_discard",
             "Scalar": float(np.ravel(forecast_scalar)[-1]),  # latest, when it changes by date
             "Turnover": turnover,
             "Max Payable": max_payable,
@@ -214,6 +233,9 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
             "Net SR": net_sr,
             "Avg|Forecast|": avg_abs_forecast,
         })
+        if point_in_time:
+            summary_rows[-1]["Std Cost (latest, point in time)"] = float(cost_by_date.iloc[-1])
+            summary_rows[-1]["Eligible share of days"] = float(eligible.mean())
 
         if is_good:
             name = f"EWMA{ewma_fast:03d}"
@@ -259,6 +281,10 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
                 'standard_cost': standard_cost,
                 'status': 'Good_trade',
             })
+            if point_in_time:
+                out_df['turnover_to_date'] = turnover_to_date
+                out_df['standard_cost_by_date'] = cost_by_date
+                out_df['eligible'] = eligible
             if held is not None:  # lets the Sharpe page rebuild % returns the same way
                 out_df['current_price'] = held.to_numpy()
             out_df.to_csv(os.path.join(output_folder, f'{Inst_name}_{name}.csv'), index=False)
@@ -269,6 +295,7 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
                 'capped_forecast': capped_forecast.to_numpy(),
                 'forecast*returns': forecast_returns.to_numpy(),
                 'forecast_pct_return': forecast_pct_return.to_numpy(),
+                'eligible': eligible.to_numpy(dtype=bool),
             }
 
     summary_df = pd.DataFrame(summary_rows)
@@ -306,11 +333,21 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
         )
         fdm = fdm_result.multiplier
 
-        # min_count=1 so a row where every speed is NaN (day 1, before any crossover is
-        # defined) correctly stays NaN - pandas' default sum(skipna=True) would otherwise
-        # silently treat "nothing to sum" as 0.0, not "undefined".
-        weighted_sum = capped_fc_mat.mul(weights, axis=1).sum(axis=1, min_count=1)
-        combined_forecast = (fdm * weighted_sum).clip(-CAP, CAP)
+        if point_in_time:
+            # Point in time: eligible speeds by date (cost filter decided yearly from past data),
+            # equal weights over them, and the multiplier from correlations of forecast_pct_return
+            # (known at each day's close) up to that date - steps/ewma_point_in_time.py.
+            eligible_mat = np.column_stack([passed[f]['eligible'] for f in speeds])
+            pct_mat = np.column_stack([passed[f]['forecast_pct_return'] for f in speeds])
+            fdm = pit.point_in_time_fdm(pct_mat, eligible_mat, FDM_CAP)
+            combined, n_used = pit.combine_speeds(capped_fc_mat.to_numpy(dtype=float), eligible_mat, fdm, CAP)
+            combined_forecast = pd.Series(combined, index=capped_fc_mat.index)
+        else:
+            # min_count=1 so a row where every speed is NaN (day 1, before any crossover is
+            # defined) correctly stays NaN - pandas' default sum(skipna=True) would otherwise
+            # silently treat "nothing to sum" as 0.0, not "undefined".
+            weighted_sum = capped_fc_mat.mul(weights, axis=1).sum(axis=1, min_count=1)
+            combined_forecast = (fdm * weighted_sum).clip(-CAP, CAP)
         combined_forecast_returns = combined_forecast * daily_return.shift(-1)
         combined_cum = combined_forecast_returns.fillna(0.0).cumsum()
         # /10 here too - same reasoning as the per-speed forecast_pct_return above.
@@ -335,8 +372,11 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
         })
         if held is not None:  # lets the Sharpe page rebuild % returns the same way
             combined_df['current_price'] = held.to_numpy()
+        if point_in_time:
+            combined_df['n_speeds_combined'] = n_used
+            n_eligible = np.maximum(eligible_mat.sum(axis=1), 1)
         for i, f in enumerate(speeds):
-            combined_df[f'weight_EWMA{f:03d}'] = weights[i]
+            combined_df[f'weight_EWMA{f:03d}'] = (eligible_mat[:, i] / n_eligible) if point_in_time else weights[i]
             combined_df[f'forecast_EWMA{f:03d}'] = capped_fc_mat[f].to_numpy()
         combined_df.to_csv(os.path.join(output_folder, f'{Inst_name}_EWMA_combined.csv'), index=False)
         corr_mat.to_csv(os.path.join(diag_dir, f'{Inst_name}_EWMA_speed_correlation.csv'))
@@ -348,7 +388,12 @@ def calc(Inst_name, data, MAParam, standard_cost, exchange_rate=1.0, point_value
             st.write(f"Speeds combined: {', '.join(f'EWMA{f:03d}' for f in speeds)} (equal-weighted, {1.0/n:.4f} each)")
             st.write("Correlations are between each speed's daily forecast*returns.")
             show_multiplier_correlation_audit(fdm_result)
-            st.write(f"FDM = 1/sqrt(wTCw) = **{fdm:.4f}** (capped at {FDM_CAP:.1f})")
+            if point_in_time:
+                st.write(f"FDM on the latest date (point in time, eligible speeds) = **{float(fdm[-1]):.4f}** "
+                         f"(capped at {FDM_CAP:.1f}); the full series is the 'fdm' column of "
+                         f"{Inst_name}_EWMA_combined.csv. The matrix above is the full-history one, for reference.")
+            else:
+                st.write(f"FDM = 1/sqrt(wTCw) = **{fdm:.4f}** (capped at {FDM_CAP:.1f})")
 
     with st.expander(f"EWMA speed summary for {Inst_name}", expanded=False):
         def highlight_status(row):
