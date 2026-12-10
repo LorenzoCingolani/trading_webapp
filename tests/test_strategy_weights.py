@@ -19,6 +19,16 @@ def test_without_carry_is_all_ewma():
     assert np.allclose(model_weights(['EWMA_combined']), [1.0])
 
 
+def test_zero_weight_switches_rule_off():
+    carry_only = {'EWMA_combined': 0.0, 'CARRY': 1.0}
+    assert np.allclose(model_weights(['EWMA_combined', 'CARRY'], carry_only), [0.0, 1.0])
+    # an instrument without carry has no active rule: all zeros (no combined forecast),
+    # not a fall-back to equal weights
+    assert np.allclose(model_weights(['EWMA_combined'], carry_only), [0.0])
+    ewma_only = {'EWMA_combined': 1.0, 'CARRY': 0.0}
+    assert np.allclose(model_weights(['EWMA_combined'], ewma_only), [1.0])
+
+
 def test_unlisted_rule_gets_average_weight():
     w = model_weights(['EWMA_combined', 'CARRY', 'BREAKOUT'], {'EWMA_combined': 0.6, 'CARRY': 0.4})
     assert np.allclose(w, np.array([0.6, 0.4, 0.5]) / 1.5)

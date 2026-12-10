@@ -91,7 +91,8 @@ def run_pipeline() -> None:
 
     # Position Sizing (p_pages/forecast_page.py): point-in-time PDM and instrument weights
     weights = dict(zip(w.INSTRUMENT, w.INSTRUMENT_WEIGHTS))
-    sized = {k: v for k, v in csvs.items() if k in ctl and k in weights}
+    sized = {k: v for k, v in csvs.items() if k in ctl and k in weights
+             and os.path.exists(os.path.join('DATA', 'combinedForecast', f'{k}.csv'))}
     rets = {}
     for k, d in sized.items():
         d2 = d.copy()

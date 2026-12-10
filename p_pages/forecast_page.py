@@ -108,6 +108,17 @@ def run():
                 df = pd.read_csv(os.path.join(input_folder, file))
                 csvs_dictionary[instrument_name] = df
 
+    # Instruments with no combined forecast (every rule switched off for them in
+    # steps/p2_validation.STRATEGY_WEIGHTS, e.g. carry only and the instrument has no carry) are left
+    # out, so their instrument weight is shared among the others instead of sitting idle.
+    no_forecast = [i for i in csvs_dictionary if not os.path.exists(os.path.join(forecast_folder, f'{i}.csv'))]
+    if no_forecast:
+        st.info("No combined forecast, left out: " + ", ".join(no_forecast))
+        csvs_dictionary = {k: v for k, v in csvs_dictionary.items() if k not in no_forecast}
+        if not csvs_dictionary:
+            st.error("Stopped: no instrument has a combined forecast. Run Combined Forecast first.")
+            return
+
     aum = 10_000_000
     date_format = "%d/%m/%Y"
     base_weights = {inst: control[inst].get('INSTRUMENT_WEIGHTS') for inst in csvs_dictionary}

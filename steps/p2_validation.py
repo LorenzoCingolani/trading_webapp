@@ -43,7 +43,9 @@ _EWMA_SPEED_RE = re.compile(r'^EWMA\d{3}$')
 
 # Weight of each rule in the combined forecast. Renormalised over the rules an instrument actually
 # has, so instruments without carry stay at 100% EWMA. A rule not listed here gets the average
-# weight of the listed rules it is combined with.
+# weight of the listed rules it is combined with. A weight of 0 switches the rule off: an
+# instrument with no rule left gets no combined forecast and is left out of Position Sizing (e.g.
+# {'EWMA_combined': 0, 'CARRY': 1} = carry only, on the instruments that have carry).
 # 50/50 (2026-12-09): walk-forward with annual forecast scalars. 60/40 (Carver's trend tilt) was
 # worse in 17 of 20 years 2000-2019. 40/60 was better 2000-2019 (Sharpe +0.10, bootstrap 95%
 # [+0.04, +0.16]), but in 2020-2024 the gain faded to +0.04 (95% [-0.09, +0.17]), so equal weights.
@@ -51,13 +53,14 @@ STRATEGY_WEIGHTS = {'EWMA_combined': 0.5, 'CARRY': 0.5}
 
 
 def model_weights(model_names: list[str], strategy_weights: dict | None = None) -> np.ndarray:
-    """Weights for `model_names` (summing to 1) from STRATEGY_WEIGHTS."""
+    """Weights for `model_names` (summing to 1) from STRATEGY_WEIGHTS; all zeros when every rule
+    the instrument has is switched off (weight 0)."""
     table = STRATEGY_WEIGHTS if strategy_weights is None else strategy_weights
     known = [table[m] for m in model_names if m in table]
     fill = float(np.mean(known)) if known else 1.0
     raw = np.array([table.get(m, fill) for m in model_names], dtype=float)
     if raw.sum() <= 0:
-        return np.ones(len(model_names)) / len(model_names)
+        return np.zeros(len(model_names))
     return raw / raw.sum()
 
 
@@ -212,6 +215,18 @@ def validation_main(inst_names: list[str],
         st.write(f"Model names: {list(commodity_data.keys())}")
 
         Weights = model_weights(list(commodity_data.keys()))
+        # Rules switched off (weight 0) are left out entirely, so their NaNs (e.g. before carry
+        # data starts) can't reach the combined forecast; nothing left -> no file for this instrument.
+        switched_off = [k for k, w in zip(commodity_data, Weights) if w == 0]
+        if switched_off:
+            commodity_data = {k: v for k, v in commodity_data.items() if k not in switched_off}
+            st.write("Switched off (weight 0): " + ", ".join(switched_off))
+            if not commodity_data:
+                st.info(f"No active rule for {PrCode}: no combined forecast, left out of Position Sizing.")
+                overall_bar.progress(inst_idx / total_instruments if total_instruments else 1.0)
+                continue
+            Weights = model_weights(list(commodity_data.keys()))
+            NModels = len(commodity_data)
         st.write("Rule weights: " + ", ".join(f"{k} {w:.0%}" for k, w in zip(commodity_data, Weights)))
 
         model1 = list(commodity_data.values())[0]
