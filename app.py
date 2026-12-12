@@ -1,5 +1,5 @@
 import streamlit as st
-from p_pages import settings_page, main_analysis_page, validation_page, pdm_page, forecast_page, sharpe_ratio_page
+from p_pages import settings_page, main_analysis_page, validation_page, pdm_page, forecast_page, sharpe_ratio_page, robustness_page
 from steps.checkpoint import create_checkpoint
 
 st.set_page_config(page_title="Systematic Trading Framework", layout="wide")
@@ -108,6 +108,7 @@ PAGES = [
     ("PDM (view)", pdm_page),
     ("Position Sizing", forecast_page),
     ("Performance Metrics", sharpe_ratio_page),
+    ("Robustness", robustness_page),
 ]
 PAGE_NAMES = [name for name, _ in PAGES]
 

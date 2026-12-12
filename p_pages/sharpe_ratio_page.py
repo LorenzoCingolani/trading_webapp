@@ -557,6 +557,11 @@ def run():
                 alpha, beta = np.nan, np.nan
             costs = float(df['standard_cost'].iloc[0]) if 'standard_cost' in df.columns and len(df) else np.nan
             turnover = float(df['turnover'].iloc[0]) if 'turnover' in df.columns and len(df) else np.nan
+            # EWMA_combined (and other files without their own cost columns): the standard cost
+            # is the instrument's, same value the per-speed files and the Combined rows use.
+            # Turnover is filled in below from the standalone simulation of its capped_forecast.
+            if pd.isna(costs) and not control_row.empty and 'STANDARD_COST' in control_row.columns:
+                costs = float(control_row['STANDARD_COST'].iloc[0])
             ann_vol = _annualized_std(pct_series)
             if pd.notna(costs) and pd.notna(turnover) and pd.notna(ann_vol):
                 sr_cost = costs * turnover
@@ -639,6 +644,14 @@ def run():
                     sharpes[-1]['Actual Portfolio Return'] = row_dollar['Actual Portfolio Return']
                     sharpes[-1]['Sharpe Ratio (Gross) [$ P&L]'] = row_dollar['Sharpe Ratio (Gross) [$ P&L]']
                     sharpes[-1]['Sharpe Ratio (Net) [$ P&L]'] = row_dollar['Sharpe Ratio (Net) [$ P&L]']
+                    # File had no turnover column: use the simulated one for the forecast-based
+                    # row too, so its Net Sharpe, Cost % and Turnover aren't left empty.
+                    if pd.isna(turnover) and pd.notna(turnover_own):
+                        turnover = float(turnover_own)
+                        sharpes[-1]['Turnover'] = turnover
+                        sharpes[-1]['Sharpe Ratio (Net)'] = _net_sharpe(sharpe, costs, turnover)
+                        if pd.notna(costs) and pd.notna(ann_vol):
+                            sharpes[-1]['Cost %'] = costs * turnover * ann_vol
                 except Exception as ex:
                     st.warning(f"Could not compute standalone $ P&L for {inst} {version}: {ex}")
 

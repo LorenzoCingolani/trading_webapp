@@ -178,8 +178,10 @@ def _same_sorted_dates(frames: list[pd.DataFrame]) -> bool:
 def validation_main(inst_names: list[str],
                     control_dictionary: dict,
                     validation_days: int,
-                    CsvFolder: str) -> None:
-    output_dir = os.path.join('DATA', 'combinedForecast')
+                    CsvFolder: str,
+                    output_dir: str = os.path.join('DATA', 'combinedForecast')) -> None:
+    # output_dir: where the combined-forecast files go (emptied first). The Robustness page's
+    # weight sweep passes its own folder so the app's DATA/combinedForecast isn't overwritten.
     os.makedirs(output_dir, exist_ok=True)
     # remove old files
     for file in os.listdir(output_dir):
