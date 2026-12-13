@@ -26,6 +26,11 @@ def _load(path: str, mtime: float):
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
+def _cash_label(path: str, mtime: float) -> str:
+    return rb.cash_label(_load(path, mtime)[0])
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
 def _yearly(path: str, mtime: float) -> pd.DataFrame:
     daily, inst_year = _load(path, mtime)
     return rb.yearly_table(daily, inst_year)
@@ -34,13 +39,13 @@ def _yearly(path: str, mtime: float) -> pd.DataFrame:
 @st.cache_data(show_spinner=False, max_entries=20)
 def _periods(path: str, mtime: float) -> pd.DataFrame:
     daily, inst_year = _load(path, mtime)
-    key = rb.file_key(path, extra=f'periods|{rb.N_BOOT}|{rb.MEAN_BLOCK}|{rb.SEED}')
+    key = rb.file_key(path, extra=f'periods|v{rb.CACHE_VERSION}|{rb.N_BOOT}|{rb.MEAN_BLOCK}|{rb.SEED}')
     return rb.cached_frame(CACHE_FOLDER, key, lambda: rb.period_summary(daily, inst_year))
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
 def _paired(path_a: str, mtime_a: float, path_b: str, mtime_b: float) -> pd.DataFrame:
-    key = rb.file_key(path_a, path_b, extra=f'paired|{rb.N_BOOT}|{rb.MEAN_BLOCK}|{rb.SEED}')
+    key = rb.file_key(path_a, path_b, extra=f'paired|v{rb.CACHE_VERSION}|{rb.N_BOOT}|{rb.MEAN_BLOCK}|{rb.SEED}')
     return rb.cached_frame(CACHE_FOLDER, key,
                            lambda: rb.paired_summary(_load(path_a, mtime_a)[0], _load(path_b, mtime_b)[0]))
 
@@ -52,7 +57,7 @@ def _walk_forward(paths: tuple, mtimes: tuple, labels: tuple, min_years: int):
     if daily.empty:
         return choices, daily, pd.DataFrame(), pd.DataFrame()
     # The stitched series has no positions of its own, so no turnover; costs are the chosen run's.
-    wf_daily = daily[['Date', 'net_return', 'cost_return']]
+    wf_daily = daily[['Date', 'net_return', 'cost_return', 'cash_return', 'total_return']]
     empty_iy = pd.DataFrame(columns=['year', 'instrument', 'trades_abs', 'pos_abs_sum', 'days', 'weight_sum'])
     yearly = rb.yearly_table(wf_daily, empty_iy).drop(columns=['Turnover'])
     yearly = yearly.merge(choices[['Year', 'Chosen']], on='Year', how='left')
@@ -66,11 +71,24 @@ def _walk_forward(paths: tuple, mtimes: tuple, labels: tuple, min_years: int):
 _PCT = '{:.1%}'
 
 
+_SHARPE = rb.TRADING_SHARPE
+_RATIO_NOTE = (f"**{rb.TRADING_SHARPE}**: net futures returns (after trading costs) before cash interest. "
+               f"**{rb.TOTAL_SHARPE}**: net futures returns plus credited T-bill interest. Both are mean / "
+               "standard deviation of daily returns × √256 with nothing subtracted; they are equal for a run "
+               "without interest. Net trading return + interest earned = total return.")
+
+
+def _cash_caption(label: str) -> None:
+    st.caption(f"Cash assumption: **{label}**")
+
+
 def _show_yearly(yearly: pd.DataFrame, turnover: bool = True) -> None:
-    fmt = {'Net return': _PCT, 'Sharpe (net)': '{:.2f}', 'Volatility': _PCT, 'Max drawdown': _PCT,
+    y = yearly.rename(columns={'Sharpe (net)': _SHARPE})
+    fmt = {'Net trading return': _PCT, 'Interest earned': _PCT, 'Total return': _PCT, _SHARPE: '{:.2f}',
+           rb.TOTAL_SHARPE: '{:.2f}', 'Volatility': _PCT, 'Max drawdown': _PCT,
            'Turnover': '{:.1f}', 'Costs': '{:.2%}'}
-    st.dataframe(yearly.style.format({k: v for k, v in fmt.items() if k in yearly.columns}, na_rep='-'),
-                 use_container_width=True, hide_index=True, height=min(38 + 35 * len(yearly), 600))
+    st.dataframe(y.style.format({k: v for k, v in fmt.items() if k in y.columns}, na_rep='-'),
+                 use_container_width=True, hide_index=True, height=min(38 + 35 * len(y), 600))
 
 
 def _ci(v: float, lo: float, hi: float, f: str) -> str:
@@ -86,7 +104,11 @@ def _show_periods(summary: pd.DataFrame) -> None:
     out = pd.DataFrame({
         'Period': summary['Period'], 'From': summary['From'], 'To': summary['To'],
         'Years': summary['Years'].map('{:.1f}'.format),
-        'Sharpe (net) [95%]': [_ci(r['Sharpe (net)'], r['Sharpe low'], r['Sharpe high'], '{:.2f}') for _, r in summary.iterrows()],
+        f'{_SHARPE} [95%]': [_ci(r['Sharpe (net)'], r['Sharpe low'], r['Sharpe high'], '{:.2f}') for _, r in summary.iterrows()],
+        rb.TOTAL_SHARPE: summary[rb.TOTAL_SHARPE].map('{:.2f}'.format),
+        'Net trading return (a year)': summary['Net trading return (a year)'].map('{:.1%}'.format),
+        'Interest earned (a year)': summary['Interest earned (a year)'].map('{:.1%}'.format),
+        'Total return (a year)': summary['Total return (a year)'].map('{:.1%}'.format),
         'CAGR [95%]': [_ci(r['CAGR'], r['CAGR low'], r['CAGR high'], '{:.1%}') for _, r in summary.iterrows()],
         'Max drawdown [95%]': [_ci(r['Max drawdown'], r['Max DD low'], r['Max DD high'], '{:.1%}') for _, r in summary.iterrows()],
         'Volatility': summary['Volatility'].map('{:.1%}'.format),
@@ -95,6 +117,8 @@ def _show_periods(summary: pd.DataFrame) -> None:
         out['Turnover'] = summary['Turnover'].map(lambda x: f'{x:.1f}' if np.isfinite(x) else '-')
     out['Costs (a year)'] = summary['Costs (a year)'].map('{:.2%}'.format)
     st.dataframe(out, use_container_width=True, hide_index=True)
+    st.caption(_RATIO_NOTE + " Returns 'a year' = the period's sum / its calendar years (they add up); "
+               "CAGR and drawdowns compound the total returns.")
 
 
 # ---------------------------------------------------------------- weight sweep
@@ -193,9 +217,17 @@ def run():
         "simulation charged:\n\n"
         "- **Daily net return** = that day's P&L after costs / the previous day's AUM (as on "
         "Performance Metrics).\n"
-        "- **Year-by-year**: net return (compounded within the year), Sharpe (mean / standard "
-        "deviation of daily net returns × √256), realised volatility (× √256), max drawdown within "
-        "the year, turnover (Carver: |trades| a year / (2 × average |position|) per instrument, "
+        "- **Cash interest**: each run states its cash assumption (none, or US 3-month / 1-month "
+        "T-bill interest on the account, steps/cash_interest.py). **Net trading return** = P&L after "
+        "costs; **interest earned** = T-bill interest; **total return** = both (the change in AUM).\n"
+        "- **Two Sharpe ratios side by side, both with a 0% benchmark** (mean / standard deviation of "
+        "daily returns × √256, nothing subtracted): **Trading-Only Sharpe** from the net futures returns "
+        "before cash interest; **Total Return Sharpe** from the net futures returns plus credited T-bill "
+        "interest. Equal for a run without interest.\n"
+        "- **Year-by-year**: net trading return, interest earned and total return (each as a % of the "
+        "AUM at the start of the year, so they add up), the two ratios, realised volatility of the "
+        "trading returns (× √256), max drawdown within the year (total returns), turnover (Carver: "
+        "|trades| a year / (2 × average |position|) per instrument, "
         "averaged with the instrument weights the simulation used), costs (charged costs as a % of "
         "capital over the year).\n"
         "- **Period summary**: the same measures over full history, up to 1999, 2000-2019 and 2020 "
@@ -233,10 +265,12 @@ def run():
                    "split that was set when you ran it (50/50 unless you changed STRATEGY_WEIGHTS).")
     for rid in chosen:
         r = by_id[rid]
-        with st.expander(r['label'], expanded=len(chosen) == 1):
+        cash = _cash_label(r['path'], _mtime(r['path']))
+        with st.expander(f"{r['label']}  |  cash: {cash}", expanded=len(chosen) == 1):
             with st.spinner("Reading the run and bootstrapping..."):
                 yearly = _yearly(r['path'], _mtime(r['path']))
                 summary = _periods(r['path'], _mtime(r['path']))
+            _cash_caption(cash)
             st.markdown("**Period summary** (observed, with 95% bootstrap interval)")
             _show_periods(summary)
             st.markdown("**Year by year** (net of costs)")
@@ -269,7 +303,10 @@ def run():
                 st.info("The two runs have too few dates in common.")
             else:
                 st.caption("Common dates only. Interval: 95% paired stationary block bootstrap (same "
-                           "resampled days for A and B, mean block 20 days, 5,000 resamples).")
+                           "resampled days for A and B, mean block 20 days, 5,000 resamples). Sharpe A / B "
+                           f"= {rb.TRADING_SHARPE}. Cash assumption - A: "
+                           f"{_cash_label(by_id[a]['path'], _mtime(by_id[a]['path']))}; B: "
+                           f"{_cash_label(by_id[b]['path'], _mtime(by_id[b]['path']))}.")
                 st.dataframe(pair.style.format({
                     'Sharpe A': '{:.2f}', 'Sharpe B': '{:.2f}', 'A - B': '{:+.2f}', 'Low': '{:+.2f}',
                     'High': '{:+.2f}', 'Resamples with A higher': '{:.0%}', 'Correlation': '{:.2f}'}),
@@ -300,6 +337,8 @@ def run():
         "figures are slightly flattering. This is a test of choosing the blend; it is separate from "
         "the year-by-year tables above, which are each one point-in-time run with a fixed blend."
     )
+    wf_cash = sorted({_cash_label(r['path'], _mtime(r['path'])) for r in sweep_runs})
+    _cash_caption(" / ".join(wf_cash) + ("  (the sweep runs differ - check before comparing)" if len(wf_cash) > 1 else ""))
     counts = choices['Chosen'].value_counts()
     st.write("Chosen: " + ", ".join(f"{k} in {v} years" for k, v in counts.items()))
     st.markdown("**Walk-forward period summary** (observed, with 95% bootstrap interval; excludes switching costs)")

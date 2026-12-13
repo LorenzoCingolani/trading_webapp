@@ -11,6 +11,8 @@ from steps.pipeline_info import run_button, show_active_instruments, show_step_e
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.returns import current_price_of, pct_returns, pct_returns_of, weekly_returns
 from steps.pdm_dynamic import pdm_and_weights, to_daily
+from steps.robustness import return_breakdown, TRADING_SHARPE, TOTAL_SHARPE
+from steps.cash_interest import basis_label
 
 TRADING_DAYS = 256
 SHARPE_RESULTS_FILE = os.path.join('DATA', 'output_instruments', 'sharpe_results.json')
@@ -141,7 +143,11 @@ def _sharpe(returns: pd.Series) -> float:
 def portfolio_performance(order_df: pd.DataFrame) -> dict:
     """Whole-portfolio results from the Position Sizing simulation (framework_main's output: one
     row per day, indexed by date, with AUM, total_pnl_today = net P&L, total_pnl_carried_forward
-    = P&L before trading costs). Daily return = P&L / previous day's AUM.
+    = P&L before trading costs, cash_interest = T-bill interest if the run had it on,
+    cash_interest_basis = which rate). Daily return = P&L / previous day's AUM. Two Sharpe ratios,
+    both with a 0% benchmark: Trading-Only (net futures returns before cash interest) and Total
+    Return (plus credited T-bill interest). CAGR and drawdowns use the AUM.
+    Net trading return + interest earned = total return (a year: sum / calendar years).
     Returns {'summary': dict, 'curve': DataFrame(Date, AUM, Drawdown), 'decades': DataFrame}."""
     dates = pd.to_datetime(pd.Series(order_df.index), errors='coerce')
     if 'Date' in order_df.columns and dates.isna().all():
@@ -150,10 +156,16 @@ def portfolio_performance(order_df: pd.DataFrame) -> dict:
     prev_aum = aum.shift(1).replace(0.0, np.nan)
     net = pd.to_numeric(order_df['total_pnl_today'], errors='coerce').reset_index(drop=True) / prev_aum
     gross = pd.to_numeric(order_df['total_pnl_carried_forward'], errors='coerce').reset_index(drop=True) / prev_aum
+    interest = (pd.to_numeric(order_df['cash_interest'], errors='coerce').fillna(0.0).reset_index(drop=True)
+                if 'cash_interest' in order_df.columns else pd.Series(0.0, index=aum.index))
+    basis = (order_df['cash_interest_basis'].dropna().astype(str)
+             if 'cash_interest_basis' in order_df.columns else pd.Series(dtype=str))
+    cash = interest / prev_aum
     drawdown = aum / aum.cummax() - 1.0
 
     curve = pd.DataFrame({'Date': dates, 'AUM': aum, 'Drawdown': drawdown, 'net_return': net,
-                          'gross_return': gross}).dropna(subset=['Date', 'AUM'])
+                          'gross_return': gross, 'cash_return': cash,
+                          'total_return': net + cash}).dropna(subset=['Date', 'AUM'])
     years = (curve['Date'].iloc[-1] - curve['Date'].iloc[0]).days / 365.25 if len(curve) > 1 else np.nan
     start, end = curve['AUM'].iloc[0], curve['AUM'].iloc[-1]
     summary = {
@@ -162,15 +174,25 @@ def portfolio_performance(order_df: pd.DataFrame) -> dict:
         'CAGR': (end / start) ** (1.0 / years) - 1.0 if years and start > 0 and end > 0 else np.nan,
         'Volatility': curve['net_return'].std() * np.sqrt(TRADING_DAYS),
         'Max drawdown': curve['Drawdown'].min(), 'Start AUM': start, 'End AUM': end,
+        'Has cash interest': bool(interest.abs().sum() > 0),
+        'Cash assumption': basis_label(basis.iloc[0] if len(basis) else None),
+        **return_breakdown(curve['net_return'], curve['cash_return'], years),
     }
 
     rows = []
     for decade, part in curve.groupby((curve['Date'].dt.year // 10) * 10):
         part_dd = part['AUM'] / part['AUM'].cummax() - 1.0
+        # calendar years the decade's returns cover: from the day before its first return
+        before = curve['Date'][curve['Date'] < part['Date'].iloc[0]]
+        start_d = before.iloc[-1] if len(before) else part['Date'].iloc[0]
+        br = return_breakdown(part['net_return'], part['cash_return'], (part['Date'].iloc[-1] - start_d).days / 365.25)
         rows.append({
             'Decade': f'{decade}s', 'From': part['Date'].iloc[0].date(), 'To': part['Date'].iloc[-1].date(),
-            'Sharpe (net)': _sharpe(part['net_return']), 'Sharpe (gross)': _sharpe(part['gross_return']),
-            'Return (avg yearly)': part['net_return'].mean() * TRADING_DAYS,
+            TRADING_SHARPE: _sharpe(part['net_return']), 'Sharpe (gross)': _sharpe(part['gross_return']),
+            TOTAL_SHARPE: br[TOTAL_SHARPE],
+            'Net trading return (a year)': br['Net trading return (a year)'],
+            'Interest earned (a year)': br['Interest earned (a year)'],
+            'Total return (a year)': br['Total return (a year)'],
             'Volatility': part['net_return'].std() * np.sqrt(TRADING_DAYS),
             'Max drawdown (within decade)': part_dd.min(),
         })
@@ -187,12 +209,24 @@ def show_portfolio_performance(perf: dict) -> None:
         f"{s['Start']} to {s['End']} ({s['Years']:.1f} years). Daily return = that day's P&L / the "
         "previous day's AUM. Net = after the trading costs the simulation actually charged; gross = before."
     )
+    st.caption(f"Cash assumption: **{s['Cash assumption']}**")
     cols = st.columns(5)
-    cols[0].metric("Sharpe (net)", f"{s['Sharpe (net)']:.2f}", help=f"Gross: {s['Sharpe (gross)']:.2f}")
-    cols[1].metric("CAGR", f"{s['CAGR']:.1%}")
-    cols[2].metric("Volatility", f"{s['Volatility']:.1%}")
-    cols[3].metric("Max drawdown", f"{s['Max drawdown']:.1%}")
-    cols[4].metric("End AUM", f"${s['End AUM'] / 1e6:,.0f}m", help=f"Start: ${s['Start AUM'] / 1e6:,.0f}m")
+    cols[0].metric(TRADING_SHARPE, f"{s['Sharpe (net)']:.2f}",
+                   help="Net futures returns (after trading costs) before cash interest, 0% benchmark: mean / "
+                        f"standard deviation of daily returns x 16. Before trading costs: {s['Sharpe (gross)']:.2f}")
+    cols[1].metric(TOTAL_SHARPE, f"{s[TOTAL_SHARPE]:.2f}",
+                   help="Net futures returns plus the credited T-bill interest, 0% benchmark. Equal to the "
+                        "Trading-Only Sharpe when the run earns no interest.")
+    cols[2].metric("Net trading return (a year)", f"{s['Net trading return (a year)']:.1%}",
+                   help="P&L after trading costs, sum of daily returns / calendar years")
+    cols[3].metric("Interest earned (a year)", f"{s['Interest earned (a year)']:.1%}")
+    cols[4].metric("Total return (a year)", f"{s['Total return (a year)']:.1%}",
+                   help="Net trading return + interest earned")
+    cols = st.columns(5)
+    cols[0].metric("CAGR (total)", f"{s['CAGR']:.1%}", help="Compounded growth of AUM, interest included")
+    cols[1].metric("Volatility", f"{s['Volatility']:.1%}", help="Of the daily trading returns")
+    cols[2].metric("Max drawdown", f"{s['Max drawdown']:.1%}", help="Of AUM, interest included")
+    cols[3].metric("End AUM", f"${s['End AUM'] / 1e6:,.0f}m", help=f"Start: ${s['Start AUM'] / 1e6:,.0f}m")
 
     curve = perf['curve']
     st.caption("Account value (AUM), log scale - equal vertical distances are equal % moves")
@@ -216,11 +250,16 @@ def show_portfolio_performance(perf: dict) -> None:
     st.caption("By decade")
     st.dataframe(
         perf['decades'].style.format({
-            'Sharpe (net)': '{:.2f}', 'Sharpe (gross)': '{:.2f}', 'Return (avg yearly)': '{:.1%}',
-            'Volatility': '{:.1%}', 'Max drawdown (within decade)': '{:.1%}',
+            TRADING_SHARPE: '{:.2f}', 'Sharpe (gross)': '{:.2f}', TOTAL_SHARPE: '{:.2f}',
+            'Net trading return (a year)': '{:.1%}', 'Interest earned (a year)': '{:.1%}',
+            'Total return (a year)': '{:.1%}', 'Volatility': '{:.1%}', 'Max drawdown (within decade)': '{:.1%}',
         }),
         use_container_width=True, hide_index=True,
     )
+    st.caption(f"{TRADING_SHARPE}: net futures returns (after trading costs) before cash interest. "
+               f"{TOTAL_SHARPE}: net futures returns plus credited T-bill interest. Both are mean / standard "
+               "deviation of daily returns x 16 with nothing subtracted. Net trading return + interest earned "
+               "= total return.")
     st.caption(f"Daily curve saved to `{PORTFOLIO_EQUITY_CSV}`.")
 
 

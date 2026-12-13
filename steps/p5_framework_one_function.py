@@ -7,6 +7,7 @@ import streamlit as st
 from steps.volatility import simple_price_volatility
 from steps.fx_utils import to_usd, DIRECT_QUOTE
 from steps.pdm_dynamic import to_daily
+from steps import cash_interest as ci
 
 
 def _first_number(data: pd.DataFrame, col: str) -> float:
@@ -30,6 +31,7 @@ def trade_costs(data: pd.DataFrame):
 # position at a forecast of +10) around the optimal position; outside it, trade only to the nearest
 # edge. 0 = trade to the rounded optimal position every day (the behaviour before 2026-12-03).
 BUFFER_SIZE = 0.10
+_FROM_SETTINGS = 'settings'
 
 
 def framework_main(
@@ -43,12 +45,17 @@ def framework_main(
     std_dev_days: int = 20,
     buffer_size: float = BUFFER_SIZE,
     instrument_weights: pd.DataFrame = None,
+    cash_interest: str | None = _FROM_SETTINGS,
 ) -> pd.DataFrame:
     """PDM: one number for every day (the old behaviour), or a Series by date - e.g. the weekly
     point-in-time PDM from steps/pdm_dynamic.py, applied from each date onwards.
     instrument_weights: None = fm['INSTRUMENT_WEIGHTS'] on every day (the old behaviour), or a
     DataFrame by date x instrument (pdm_dynamic.active_weights), applied the same way; instruments
-    missing from it get weight 0."""
+    missing from it get weight 0.
+    cash_interest: T-bill interest on the account (steps/cash_interest.py): None, '3m' or '1m';
+    by default the CASH_INTEREST setting. Credited to AUM each day and written to the
+    cash_interest column; total_pnl_today stays the trading P&L only."""
+    cash_choice = ci.CASH_INTEREST if cash_interest == _FROM_SETTINGS else cash_interest
     def get_col_data(data: pd.DataFrame, col_name: str, date_col: str = 'Date', date_format: str = '%Y-%m-%d') -> pd.Series:
         if date_col not in data.columns:
             data = data.reset_index().copy()
@@ -148,6 +155,8 @@ def framework_main(
 
     st.info("Running forecast calculations...")
     date_list = list(alpha_forecast_df.index)
+    interest_factor = ci.daily_interest_factors(date_list, cash_choice)
+    interests = []
     progress_bar2 = st.progress(0)
 
     for idx, date in enumerate(date_list):
@@ -227,8 +236,11 @@ def framework_main(
         # AUM updates with today's P&L here, after today's sizing decision is already locked
         # in above - this is what makes tomorrow's vol_scalar/cash_vol_tgt_daily reflect
         # today's result, i.e. AUM still compounds day to day exactly as before.
-        # Both legs: mark-to-market on yesterday's position + today's trading costs.
-        aum += np.nansum(daily_current_pnls) + np.nansum(daily_instrument_pnls)
+        # Both legs: mark-to-market on yesterday's position + today's trading costs. Plus interest
+        # on yesterday's AUM since yesterday (0 when cash interest is off).
+        interest = aum * interest_factor[idx]
+        interests.append(interest)
+        aum += np.nansum(daily_current_pnls) + np.nansum(daily_instrument_pnls) + interest
         aums.append(aum)
         nav = aum.copy()
         navs.append(nav)
@@ -297,13 +309,17 @@ def framework_main(
     # - total_pnl_intraday_trades: trading costs of the day's trades (half spread + execution
     #   + clearing per contract) - always <= 0
     # - total_pnl_carried_forward: mark-to-market on positions held overnight (gross P&L)
-    # - total_pnl_today: both together (net P&L) - what drives AUM
+    # - total_pnl_today: both together (net trading P&L)
+    # - cash_interest: T-bill interest on the account (0 when off); AUM moves by
+    #   total_pnl_today + cash_interest
     instrument_trade_pnl_cols = [c for c in new_cols if c.endswith('_pnl_intraday_trades')]
     carried_forward_pnl_cols = [c for c in new_cols if c.endswith('_pnl_carried_forward')]
     trades_df['total_pnl_intraday_trades'] = trades_df[instrument_trade_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
     trades_df['total_pnl_carried_forward'] = trades_df[carried_forward_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
     trades_df['total_pnl_today'] = trades_df['total_pnl_carried_forward'] + trades_df['total_pnl_intraday_trades']
 
+    trades_df['cash_interest'] = interests
+    trades_df['cash_interest_basis'] = ci.basis_code(cash_choice)   # which rate (or 'none'), for labels
     trades_df['PDM'] = pd.to_numeric(pd.Series(pdm_by_date, index=trades_df.index), errors='coerce')
     trades_df['AUM'] = aums
     trades_df['NAV'] = navs

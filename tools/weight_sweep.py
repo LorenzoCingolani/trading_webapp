@@ -46,7 +46,8 @@ AUM = 10_000_000
 
 # Only these columns of framework_main's output are kept (the Robustness page and later checks
 # need nothing else; the full file is ~90 MB per run).
-_KEEP_TOTALS = ['AUM', 'PDM', 'total_pnl_today', 'total_pnl_carried_forward', 'total_pnl_intraday_trades']
+_KEEP_TOTALS = ['AUM', 'PDM', 'total_pnl_today', 'total_pnl_carried_forward', 'total_pnl_intraday_trades',
+                'cash_interest']
 _KEEP_SUFFIXES = ['_alpha_forecast', '_alpha_current_pos', '_alpha_trades_needed', '_instrument_weight',
                   '_pnl_intraday_trades', '_pnl_carried_forward']
 

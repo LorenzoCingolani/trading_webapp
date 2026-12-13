@@ -2,6 +2,7 @@ import streamlit as st
 import os
 import pandas as pd
 from steps.p5_framework_one_function import framework_main, BUFFER_SIZE
+from steps import cash_interest as ci
 from steps.pdm_dynamic import pdm_and_weights, daily_returns_from_inputs, save_history
 from p_pages.pdm_page import show_pdm_history
 from steps.pipeline_info import run_button, show_active_instruments, show_step_explanation, show_source_paths, show_generated_files
@@ -27,7 +28,11 @@ def run():
         "average position (the position at a forecast of +10) around that optimal position; outside it, "
         "trade only to the nearest edge (columns `optimal_pos`, `buffer_lower`, `buffer_upper`). "
         "Computes daily P&L from position changes and price moves, tracks running NAV, and writes an "
-        "orders CSV to `DATA/order_folder/`."
+        "orders CSV to `DATA/order_folder/`. "
+        f"Cash interest (`CASH_INTEREST` in steps/cash_interest.py): **{ci.label(ci.CASH_INTEREST)}**"
+        + ("" if ci.CASH_INTEREST is None else
+           " - credited to AUM daily and written to the `cash_interest` column; `total_pnl_today` stays "
+           "the trading P&L.")
     )
 
     if st.session_state.forecast_done:

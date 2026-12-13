@@ -95,9 +95,9 @@ def test_read_run_and_yearly(tmp_path):
     assert iy['days'].sum() == 7
     y = rb.yearly_table(daily, iy).set_index('Year')
     r2002 = daily.loc[daily['Date'].dt.year == 2002, 'net_return']
-    assert y.loc[2002, 'Net return'] == pytest.approx(np.prod(1 + r2002) - 1)
+    assert y.loc[2002, 'Total return'] == pytest.approx(np.prod(1 + r2002) - 1)
     # compounding the yearly returns gives the whole-run return = end AUM / start AUM
-    assert np.prod(1 + y['Net return']) == pytest.approx(aum[-1] / aum[0])
+    assert np.prod(1 + y['Total return']) == pytest.approx(aum[-1] / aum[0])
 
 
 def test_period_summary_full_matches_observed():
