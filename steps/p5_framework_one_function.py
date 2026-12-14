@@ -298,12 +298,23 @@ def framework_main(
     pos_cols = [c for c in new_cols if c.endswith(('_trades_needed', '_target_pos', '_current_pos'))]
     trades_df[pos_cols] = trades_df[pos_cols].round().astype('Int64')
     # Which contract the target position is in (e.g. 6E-2026Z), next to the target
+    # All added in one go: inserting them one at a time fragments the frame (PerformanceWarning).
     target_suffix = 'markov_target_pos' if is_markov else 'alpha_target_pos'
+    contract_after = {}   # target column -> its contract column
+    contract_cols = {}
     for inst, contracts in all_contracts.items():
         target_col = f'{inst}_{target_suffix}'
         if target_col in trades_df.columns:
             held = contracts[~contracts.index.duplicated(keep='last')].reindex(trades_df.index).ffill()
-            trades_df.insert(trades_df.columns.get_loc(target_col) + 1, f'{inst}_contract', held.to_numpy())
+            contract_after[target_col] = f'{inst}_contract'
+            contract_cols[f'{inst}_contract'] = held.to_numpy()
+    if contract_cols:
+        order = []
+        for col in trades_df.columns:
+            order.append(col)
+            if col in contract_after:
+                order.append(contract_after[col])
+        trades_df = pd.concat([trades_df, pd.DataFrame(contract_cols, index=trades_df.index)], axis=1)[order]
     # Portfolio-level breakdown, so you don't have to manually sum the per-instrument pnl
     # columns yourself:
     # - total_pnl_intraday_trades: trading costs of the day's trades (half spread + execution
@@ -314,15 +325,17 @@ def framework_main(
     #   total_pnl_today + cash_interest
     instrument_trade_pnl_cols = [c for c in new_cols if c.endswith('_pnl_intraday_trades')]
     carried_forward_pnl_cols = [c for c in new_cols if c.endswith('_pnl_carried_forward')]
-    trades_df['total_pnl_intraday_trades'] = trades_df[instrument_trade_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
-    trades_df['total_pnl_carried_forward'] = trades_df[carried_forward_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
-    trades_df['total_pnl_today'] = trades_df['total_pnl_carried_forward'] + trades_df['total_pnl_intraday_trades']
+    totals = pd.DataFrame(index=trades_df.index)
+    totals['total_pnl_intraday_trades'] = trades_df[instrument_trade_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
+    totals['total_pnl_carried_forward'] = trades_df[carried_forward_pnl_cols].apply(pd.to_numeric, errors='coerce').sum(axis=1, skipna=True)
+    totals['total_pnl_today'] = totals['total_pnl_carried_forward'] + totals['total_pnl_intraday_trades']
 
-    trades_df['cash_interest'] = interests
-    trades_df['cash_interest_basis'] = ci.basis_code(cash_choice)   # which rate (or 'none'), for labels
-    trades_df['PDM'] = pd.to_numeric(pd.Series(pdm_by_date, index=trades_df.index), errors='coerce')
-    trades_df['AUM'] = aums
-    trades_df['NAV'] = navs
+    totals['cash_interest'] = interests
+    totals['cash_interest_basis'] = ci.basis_code(cash_choice)   # which rate (or 'none'), for labels
+    totals['PDM'] = pd.to_numeric(pd.Series(pdm_by_date, index=trades_df.index), errors='coerce')
+    totals['AUM'] = aums
+    totals['NAV'] = navs
+    trades_df = pd.concat([trades_df, totals], axis=1)
 
     st.success("Forecast calculations complete!")
     st.write("Preview of generated trades/orders:")

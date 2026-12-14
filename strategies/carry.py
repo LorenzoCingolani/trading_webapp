@@ -172,7 +172,10 @@ def carry_foreign(data, standard_cost=0.0):
 
     data['Daily_Cash_Vol_Tgt']=aum*.2/16
 
-    data['Volatility_Scalar']=data['Daily_Cash_Vol_Tgt']/data['IVV']
+    # A day with zero volatility (e.g. SI 03/04/1980: limit moves of exactly 100 a day) can't be
+    # sized: NaN -> no position that day, as in strategies/ewma.py and framework_main. Dividing
+    # by 0 gave an infinite position and a NaN turnover (inf / inf).
+    data['Volatility_Scalar']=data['Daily_Cash_Vol_Tgt']/data['IVV'].replace(0.0, np.nan)
 
     data['Subsystem_Pos']=(data['Volatility_Scalar']*data['forecast'])/10
 
@@ -360,7 +363,10 @@ def _carry_commodity_rest(data, hout, forecast_scalar, avg_abs_val_capped_foreca
     # data['exchange_rate'] = 1
     data['IVV']=to_usd(data['ICV'], data['exchange_rate'], data['quote_convention'])
     data['Daily_Cash_Vol_Tgt']=aum*.2/16
-    data['Volatility_Scalar']=data['Daily_Cash_Vol_Tgt']/data['IVV']
+    # A day with zero volatility (e.g. SI 03/04/1980: limit moves of exactly 100 a day) can't be
+    # sized: NaN -> no position that day, as in strategies/ewma.py and framework_main. Dividing
+    # by 0 gave an infinite position and a NaN turnover (inf / inf).
+    data['Volatility_Scalar']=data['Daily_Cash_Vol_Tgt']/data['IVV'].replace(0.0, np.nan)
     data['Subsystem_Pos']=data['Volatility_Scalar']*data['capped_forecast']/10
     # answer = str(round(answer, 2))
     # breakout['Tgt_Pos'] =  round(breakout['Subsystem_Pos'], 3)
